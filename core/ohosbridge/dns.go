@@ -197,3 +197,132 @@ func (ov dnsOverrides) applyDNS(d *config.RawDNS, systemDNS []string) {
 		}
 	}
 }
+
+// Inspect declared constraints only. Never resolve hosts or initialize providers.
+func profileHints(src []byte) string {
+	return profileHintsWithOverrides(src, dnsOverrides{})
+}
+
+type hintNode struct {
+	Name      string `yaml:"name"`
+	Type      string `yaml:"type"`
+	Server    string `yaml:"server"`
+	IP        string `yaml:"ip-version"`
+	Interface string `yaml:"interface-name"`
+	UDP       *bool  `yaml:"udp"`
+	SkipCert  bool   `yaml:"skip-cert-verify"`
+}
+
+func profileHintsWithOverrides(src []byte, ov dnsOverrides) string {
+	var p struct {
+		Proxies   []hintNode `yaml:"proxies"`
+		Providers map[string]struct {
+			Type     string     `yaml:"type"`
+			Payload  []hintNode `yaml:"payload"`
+			Override hintNode   `yaml:"override"`
+		} `yaml:"proxy-providers"`
+		Groups []struct {
+			DisableUDP bool   `yaml:"disable-udp"`
+			Interface  string `yaml:"interface-name"`
+		} `yaml:"proxy-groups"`
+		Interface string         `yaml:"interface-name"`
+		Tun       map[string]any `yaml:"tun"`
+		Rules     []string       `yaml:"rules"`
+		DNS       struct {
+			Enable  bool           `yaml:"enable"`
+			IPv6    *bool          `yaml:"ipv6"`
+			Respect bool           `yaml:"respect-rules"`
+			Node    []string       `yaml:"proxy-server-nameserver"`
+			Policy  map[string]any `yaml:"proxy-server-nameserver-policy"`
+		} `yaml:"dns"`
+	}
+	if len(src) == 0 || yaml.Unmarshal(src, &p) != nil {
+		return ""
+	}
+	literal, requires, labelled, domains := false, false, false, false
+	udpOff, skipCert, external := false, false, false
+	bound := p.Interface != ""
+	count := 0
+	inspect := func(node hintNode) {
+		switch strings.ToLower(node.Type) {
+		case "direct", "reject", "reject-drop", "dns", "pass":
+			return
+		}
+		if node.Type == "" && node.Server == "" {
+			return
+		}
+		count++
+		udpOff = udpOff || node.UDP != nil && !*node.UDP
+		skipCert = skipCert || node.SkipCert
+		bound = bound || node.Interface != ""
+		ip, err := netip.ParseAddr(strings.Trim(node.Server, "[]"))
+		bound = bound || ip.Unmap().IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+		if err == nil && ip.Unmap().Is6() {
+			literal = true
+		}
+		if err != nil && node.Server != "" {
+			domains = true
+			requires = requires || strings.EqualFold(node.IP, "ipv6")
+			labelled = labelled || strings.Contains(strings.ToLower(node.Name), "ipv6")
+		}
+	}
+	for _, node := range p.Proxies {
+		inspect(node)
+	}
+	for _, provider := range p.Providers {
+		external = external || !strings.EqualFold(provider.Type, "inline")
+		for _, node := range provider.Payload {
+			inspect(node)
+		}
+		o := provider.Override
+		udpOff = udpOff || o.UDP != nil && !*o.UDP
+		skipCert = skipCert || o.SkipCert
+		bound = bound || o.Interface != ""
+	}
+	for _, group := range p.Groups {
+		udpOff = udpOff || group.DisableUDP
+		bound = bound || group.Interface != ""
+	}
+	customRoute := false
+	for _, key := range []string{"route-address", "route-exclude-address", "route-address-set", "route-exclude-address-set",
+		"inet4-route-address", "inet6-route-address", "inet4-route-exclude-address", "inet6-route-exclude-address"} {
+		if routes, ok := p.Tun[key].([]any); ok && len(routes) > 0 {
+			customRoute = true
+		}
+	}
+	hints := []string{}
+	if literal || requires {
+		hints = append(hints, "needsV6")
+	}
+	dnsEnabled := ov.DnsEnable == "true" || (ov.DnsEnable != "false" && (p.DNS.Enable || ov.OneClickDNS))
+	if dnsEnabled && ov.DnsIpv6 != "true" && p.DNS.IPv6 != nil && !*p.DNS.IPv6 && (requires || labelled) {
+		hints = append(hints, "dnsV6")
+	}
+	if domains && dnsEnabled && p.DNS.Respect && !ov.OneClickDNS && len(splitCSV(ov.ProxyNameserver)) == 0 &&
+		len(p.DNS.Node) == 0 && len(p.DNS.Policy) == 0 {
+		hints = append(hints, "dnsLoop")
+	}
+	if ov.DnsEnable == "false" && (p.DNS.Enable || ov.OneClickDNS) ||
+		dnsEnabled && ov.DnsIpv6 == "false" && (requires || labelled || p.DNS.IPv6 != nil && *p.DNS.IPv6) {
+		hints = append(hints, "dnsOverride")
+	}
+	if !external && count == 0 {
+		hints = append(hints, "noNodes")
+	}
+	if udpOff {
+		hints = append(hints, "udpOff")
+	}
+	if skipCert {
+		hints = append(hints, "skipCert")
+	}
+	if customRoute {
+		hints = append(hints, "customRoute")
+	}
+	if bound {
+		hints = append(hints, "boundNetwork")
+	}
+	if count >= 500 || len(p.Rules) >= 10000 {
+		hints = append(hints, "largeProfile")
+	}
+	return strings.Join(hints, ",")
+}

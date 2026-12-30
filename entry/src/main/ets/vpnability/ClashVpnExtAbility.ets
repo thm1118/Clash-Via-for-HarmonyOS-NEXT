@@ -1,4 +1,5 @@
-import { Want, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { process } from '@kit.ArkTS';
+import { AbilityConstant, Want, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { connection, VpnExtensionAbility, vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -19,6 +20,7 @@ import {
 import { ensureGeoAssets, getClashHomeDir } from '../services/GeoAssetService';
 import { localeService, resolveLocaleCode } from '../services/LocaleService';
 import { notificationService, VPN_NOTIFICATION_ID } from '../services/NotificationService';
+import { recordMemory, recordTunnel } from '../services/VpnDiagnostics';
 import { storageService } from '../services/StorageService';
 
 const DOMAIN = 0x0000;
@@ -96,7 +98,13 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
   private lastSave: number = 0;
   private savedTotal: number = 0;
   private lastActivity: number = 0;
+  private memoryObserver: number = -1;
+  private lastPressure: number = 0;
+  private trimPending: boolean = false;
+  private nextSampleMs: number = 12000;
+  private lastHeapCheck: number = 0;
   private previousTotal: number = 0;
+  private lastPowerSaving: boolean | undefined = undefined;
   private noticeDelay: number = 2000;
   private networkTimer: number = -1;
   private physicalId: number = 0;
@@ -127,6 +135,7 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
   }
 
   private writeErrorState(errorMsg: string): void {
+    recordTunnel('START_ERROR', this.session);
     const prev = storageService.loadVpnState();
     const state: RuntimeVpnState = {
       running: false,
@@ -172,6 +181,8 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
 
   private async startTunnelPipeline(): Promise<void> {
     storageService.init(this.context);
+    const prefs = storageService.loadPreferences();
+    this.syncLogCapture(prefs);
     await ensureGeoAssets(this.context);
 
     const profiles = storageService.loadProfiles();
@@ -185,7 +196,6 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
     const netCfg = storageService.loadNetworkSettings();
     const overrideCfg = this.runtimeOverrides(activeProfile.presetDns);
     const metaCfg = storageService.loadMetaSettings();
-    const prefs = storageService.loadPreferences();
 
     const clashHome = getClashHomeDir(this.context);
     clashNative.initCore(clashHome, APP_VERSION_NAME);
@@ -254,6 +264,8 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
     this.activePayload = payload;
     this.useSystemDns = overrideCfg.appendSystemDns;
     this.session = Date.now();
+    this.trimPending = true;
+    this.observeMemory();
     this.registerNetworkObserver();
     this.scheduleNetworkRefresh();
     this.watchConfig();
@@ -264,9 +276,16 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
         this.scheduleNetworkRefresh();
       }
       this.checkReload();
+      const age = Date.now() - this.session;
+      if (storageService.processLogEnabled && age >= this.nextSampleMs) {
+        const initial = this.nextSampleMs === 12000;
+        this.nextSampleMs = age < 300000 ? 300000 : age < 1200000 ? 1200000 : age + 1800000;
+        recordMemory(initial ? 'MEMORY_SAMPLE' : 'MEMORY_TREND', this.session, this.lastPowerSaving);
+      }
     }, this.configWatcher ? 6000 : 1000);
     const state: RuntimeVpnState = {
       running: true,
+      vpnPid: process.pid,
       controllerHost: '127.0.0.1',
       controllerPort: ctrlPort,
       secret: secret,
@@ -278,8 +297,36 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
       desiredRunning: true
     };
     storageService.saveVpnState(state);
+    this.lastPowerSaving = prefs.powerSaving;
+    recordTunnel(netCfg.routeSystemTraffic ? 'VPN_UP' : 'CORE_UP', this.session, prefs.powerSaving);
     await this.startNoticeLoop();
     hilog.info(DOMAIN, TAG, 'Clash Via VPN tunnel active on port %{public}d', ctrlPort);
+  }
+
+  private observeMemory(): void {
+    try {
+      this.memoryObserver = this.context.getApplicationContext().on('environment', {
+        onConfigurationUpdated: () => {},
+        onMemoryLevel: (level: AbilityConstant.MemoryLevel) => {
+          // API 24 adds background low/critical as 5/6. UI hidden is not memory pressure.
+          const critical = level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL || level === 6;
+          if (this.isTearingDown || (!critical && level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW && level !== 5)) { return; }
+          const now = Date.now();
+          if (now - this.lastPressure < 30000) { return; }
+          this.lastPressure = now;
+          recordMemory(critical ? 'MEMORY_CRITICAL' : 'MEMORY_LOW', this.session, this.lastPowerSaving);
+          this.trimPending = true;
+        }
+      });
+    } catch (err) { hilog.warn(DOMAIN, TAG, 'Memory observer unavailable'); }
+  }
+
+  private syncLogCapture(prefs: AppPreferences): void {
+    if (prefs.processLogEnabled && !storageService.processLogEnabled && this.session > 0) {
+      this.nextSampleMs = Date.now() - this.session + 12000;
+    }
+    storageService.processLogEnabled = prefs.processLogEnabled;
+    clashNative.setLogCapture(prefs.coreLogEnabled);
   }
 
   private watchConfig(): void {
@@ -331,6 +378,7 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
         const error = clashNative.reloadConfig(JSON.stringify(payload));
         if (error.length === 0) {
           this.activePayload = payload;
+          this.trimPending = true;
           this.useSystemDns = overrides.appendSystemDns;
           this.activeProfileName = selected.name;
           this.wakeNotice();
@@ -357,6 +405,24 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
       const total = value.upTotal + value.downTotal;
       if (total !== this.previousTotal || value.upNow > 0 || value.downNow > 0) {
         this.lastActivity = now;
+      }
+      // Piggyback on traffic samples. Small background requests must not
+      // indefinitely defer reclaiming transient startup allocations.
+      if (!flush && now - this.session >= 4000 &&
+        (this.trimPending || now - this.lastHeapCheck >= 180000 || now < this.lastHeapCheck) &&
+        value.upNow + value.downNow <= 65536 && total - this.previousTotal <= 393216) {
+        this.lastHeapCheck = now;
+        if (this.trimPending) {
+          this.trimPending = false;
+          clashNative.trimMemory();
+        } else {
+          // Check for idle spans or substantial churn. No new timer, cap or
+          // forced collection on every tick. The bridge also checks cooldown.
+          const heap = clashNative.queryHeap();
+          if (heap.freeKb >= 8192 || heap.objectsKb - heap.liveKb >= 16384) {
+            clashNative.trimMemory();
+          }
+        }
       }
       this.previousTotal = total;
       if (this.savedTotal !== total && (flush || now < this.lastSave || now - this.lastSave >= 20000)) {
@@ -394,7 +460,7 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
 
   private async startNoticeLoop(): Promise<void> {
     this.stopNoticeLoop();
-    await notificationService.cancelAll();
+    await notificationService.clearVpnNotices();
     if (this.agentObj === null) {
       try {
         const wantAgentInfo: wantAgent.WantAgentInfo = {
@@ -434,9 +500,14 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
       const now = Date.now();
       if (!this.noticePrefs || now < this.prefsReadAt || now - this.prefsReadAt >= (this.configWatcher ? 30000 : 2000)) {
         this.noticePrefs = storageService.loadPreferences();
+        this.syncLogCapture(this.noticePrefs);
         this.prefsReadAt = now;
       }
       const prefs = this.noticePrefs;
+      if (this.lastPowerSaving !== prefs.powerSaving) {
+        this.lastPowerSaving = prefs.powerSaving;
+        recordTunnel('POWER_CHANGED', this.session, prefs.powerSaving);
+      }
       const traffic = this.sampleTraffic(false);
       const busy = now - this.lastActivity < 6000;
       this.noticeDelay = prefs.powerSaving && (!prefs.showTrafficInNotice || !busy) ? 6000 : 2000;
@@ -444,7 +515,7 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
         try { if (!power.isActive()) { this.noticeDelay = 6000; } } catch (err) {}
       }
       if (!prefs.showTrafficInNotice) {
-        if (force || this.lastNoticeTitle.length > 0) { await notificationService.cancelAll(); }
+        if (force || this.lastNoticeTitle.length > 0) { await notificationService.clearVpnNotices(); }
         this.lastNoticeTitle = '';
         this.lastNoticeText = '';
         return;
@@ -654,6 +725,7 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
           updated.mode = storageService.loadPreferences().selectedMode;
           if (clashNative.reloadConfig(JSON.stringify(updated)).length === 0) {
             this.activePayload = updated;
+            this.trimPending = true;
           }
         }
       }
@@ -694,6 +766,14 @@ export default class ClashVpnExtAbility extends VpnExtensionAbility {
       return;
     }
     this.isTearingDown = true;
+    if (this.session) {
+      const requested = storageService.loadVpnState().desiredRunning === false;
+      recordTunnel(requested ? 'STOPPED' : 'EXT_DESTROYED', this.session, this.lastPowerSaving);
+    }
+    if (this.memoryObserver >= 0) {
+      try { this.context.getApplicationContext().off('environment', this.memoryObserver).catch(() => {}); } catch (err) {}
+      this.memoryObserver = -1;
+    }
     clearInterval(this.maintenanceTimer);
     clearTimeout(this.networkTimer);
     if (this.configWatcher) {

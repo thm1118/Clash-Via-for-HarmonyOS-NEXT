@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
-import { i18n } from '@kit.LocalizationKit';
-import { util } from '@kit.ArkTS';
+import { i18n, resourceManager } from '@kit.LocalizationKit';
+import { buffer, util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AppLocaleStrings,
@@ -16,19 +16,14 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
   { code: 'system', nativeName: 'Follow system', zhFallbackName: '跟随系统', enFallbackName: 'Follow system' },
   { code: 'zh-Hans', nativeName: '简体中文', zhFallbackName: '简体中文', enFallbackName: 'Simplified Chinese' },
   { code: 'zh-Hant', nativeName: '繁體中文', zhFallbackName: '繁体中文', enFallbackName: 'Traditional Chinese' },
-  { code: 'zh-HK', nativeName: '繁體中文（香港）', zhFallbackName: '繁体中文（香港）', enFallbackName: 'Traditional Chinese (Hong Kong)' },
   { code: 'en', nativeName: 'English', zhFallbackName: '英语', enFallbackName: 'English' },
   { code: 'ja', nativeName: '日本語', zhFallbackName: '日语', enFallbackName: 'Japanese' },
   { code: 'ko', nativeName: '한국어', zhFallbackName: '韩语', enFallbackName: 'Korean' },
   { code: 'fr', nativeName: 'Français', zhFallbackName: '法语', enFallbackName: 'French' },
-  { code: 'fr-CA', nativeName: 'Français (Canada)', zhFallbackName: '法语（加拿大）', enFallbackName: 'French (Canada)' },
   { code: 'de', nativeName: 'Deutsch', zhFallbackName: '德语', enFallbackName: 'German' },
   { code: 'es', nativeName: 'Español', zhFallbackName: '西班牙语', enFallbackName: 'Spanish' },
-  { code: 'es-419', nativeName: 'Español (Latinoamérica)', zhFallbackName: '西班牙语（拉丁美洲）', enFallbackName: 'Spanish (Latin America)' },
-  { code: 'es-US', nativeName: 'Español (Estados Unidos)', zhFallbackName: '西班牙语（美国）', enFallbackName: 'Spanish (United States)' },
   { code: 'ru', nativeName: 'Русский', zhFallbackName: '俄语', enFallbackName: 'Russian' },
   { code: 'pt-BR', nativeName: 'Português (Brasil)', zhFallbackName: '葡萄牙语（巴西）', enFallbackName: 'Portuguese (Brazil)' },
-  { code: 'pt-PT', nativeName: 'Português (Portugal)', zhFallbackName: '葡萄牙语（葡萄牙）', enFallbackName: 'Portuguese (Portugal)' },
   { code: 'it', nativeName: 'Italiano', zhFallbackName: '意大利语', enFallbackName: 'Italian' },
   { code: 'ar', nativeName: 'العربية', zhFallbackName: '阿拉伯语', enFallbackName: 'Arabic' },
   { code: 'id', nativeName: 'Bahasa Indonesia', zhFallbackName: '印度尼西亚语', enFallbackName: 'Indonesian' },
@@ -93,7 +88,10 @@ export function normalizeStoredLanguageMode(raw: string): string {
   if (raw === 'zh-CN') {
     return 'zh-Hans';
   }
-  if (raw === 'zh-TW') {
+  if (raw === 'fr-CA') { return 'fr'; }
+  if (raw === 'es-US' || raw === 'es-419') { return 'es'; }
+  if (raw === 'pt' || raw === 'pt-PT') { return 'pt-BR'; }
+  if (raw === 'zh-TW' || raw === 'zh-HK' || raw === 'zh-MO') {
     return 'zh-Hant';
   }
   if (raw === 'en-US' || raw === 'en-GB') {
@@ -114,27 +112,15 @@ export function resolveLocaleCode(languageMode: string, systemLanguage: string):
   const low = sys.toLowerCase();
   if (low.indexOf('zh') === 0) {
     if (low.indexOf('hk') >= 0 || low.indexOf('mo') >= 0) {
-      return 'zh-HK';
+      return 'zh-Hant';
     }
     if (low.indexOf('hant') >= 0 || low.indexOf('tw') >= 0) {
       return 'zh-Hant';
     }
     return 'zh-Hans';
   }
-  if (low.indexOf('pt-br') === 0 || low.indexOf('pt_br') === 0) {
+  if (low === 'pt' || low.indexOf('pt-') === 0 || low.indexOf('pt_') === 0) {
     return 'pt-BR';
-  }
-  if (low.indexOf('pt') === 0) {
-    return 'pt-PT';
-  }
-  if (low.indexOf('fr-ca') === 0 || low.indexOf('fr_ca') === 0) {
-    return 'fr-CA';
-  }
-  if (low.indexOf('es-419') === 0) {
-    return 'es-419';
-  }
-  if (low.indexOf('es-us') === 0 || low.indexOf('es_us') === 0) {
-    return 'es-US';
   }
   const exact = findLanguageOption(sys);
   if (exact !== null && exact.code !== 'system') {
@@ -170,15 +156,9 @@ function getSafeDisplayCountry(region: string, displayLocale: string): string {
 }
 
 function buildLocalizedNameForOption(opt: LanguageOption, currentLocale: string): string {
-  if (opt.code === 'zh-Hans' || opt.code === 'zh-Hant' || opt.code === 'zh-HK') {
+  if (opt.code === 'zh-Hans' || opt.code === 'zh-Hant') {
     const fullDisplay = getSafeDisplayLanguage(opt.code, currentLocale);
     if (fullDisplay.length > 0 && fullDisplay !== opt.code && fullDisplay !== '中文' && fullDisplay !== 'Chinese') {
-      if (opt.code === 'zh-HK' && fullDisplay.indexOf('香港') < 0 && fullDisplay.toLowerCase().indexOf('hong kong') < 0) {
-        const hk = getSafeDisplayCountry('HK', currentLocale);
-        if (hk.length > 0) {
-          return `${fullDisplay} (${hk})`;
-        }
-      }
       return fullDisplay;
     }
     return currentLocale.indexOf('zh') === 0 ? opt.zhFallbackName : opt.enFallbackName;
@@ -245,47 +225,65 @@ function pick(raw: Record<string, string>, fallback: string, key: string): strin
   return (v !== undefined && v.length > 0) ? v : fallback;
 }
 
+// Both bundled JSON files contain flat string dictionaries. Decode just one
+// dictionary. If the layout changes (e.g. a brace in a translation), let the
+// normal JSON parser handle the whole file and keep only the selected entry.
+function readLocale(bytes: Uint8Array, locale: string, allowBase: boolean): Record<string, string> | undefined {
+  try {
+    const data = buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const key = '"' + locale + '":';
+    const offset = data.indexOf(key);
+    if (offset >= 0) {
+      const start = offset + key.length;
+      // Use the string overload for both searches. A numeric Buffer.indexOf
+      // creates large temporary ArkTS arrays on the tablet, even for a short match.
+      const end = data.indexOf('}', start);
+      if (end >= start) {
+        return JSON.parse(data.toString('utf8', start, end + 1)) as Record<string, string>;
+      }
+    }
+  } catch (err) {
+    // Fall back to the original decoder below.
+  }
+  const text = util.TextDecoder.create('utf-8').decodeToString(bytes);
+  const all = JSON.parse(text) as Record<string, Record<string, string>>;
+  const dash = locale.indexOf('-');
+  const base = allowBase && dash > 0 ? all[locale.substring(0, dash)] : undefined;
+  return all[locale] ?? base ?? all['en'];
+}
+
 export class LocaleService {
-  private bundles: Record<string, Record<string, string>> = {};
-  private extras: Record<string, Record<string, string>> = {};
-  private loaded: boolean = false;
+  private resources?: resourceManager.ResourceManager;
+  private cachedLocale: string = '';
+  private cachedStrings?: AppLocaleStrings;
 
   init(context: common.Context): void {
-    if (this.loaded) {
-      return;
-    }
-    try {
-      const bytes = context.resourceManager.getRawFileContentSync('i18n_strings.json');
-      const decoder = util.TextDecoder.create('utf-8');
-      const text = decoder.decodeToString(bytes);
-      const parsed = JSON.parse(text) as Record<string, Record<string, string>>;
-      this.bundles = parsed;
-      const extra = context.resourceManager.getRawFileContentSync('extra_strings.json');
-      this.extras = JSON.parse(util.TextDecoder.create('utf-8').decodeToString(extra)) as Record<string, Record<string, string>>;
-      this.loaded = true;
-    } catch (err) {
-      hilog.error(DOMAIN, TAG, 'Failed to load i18n_strings.json: %{public}s', JSON.stringify(err));
-    }
+    this.resources = context.resourceManager;
   }
 
   getStrings(resolvedLocale: string): AppLocaleStrings {
     const fb: AppLocaleStrings = resolvedLocale.indexOf('zh') === 0 ? ZH_STRINGS : EN_STRINGS;
-    let raw = this.bundles[resolvedLocale];
-    if (raw === undefined) {
-      const dash = resolvedLocale.indexOf('-');
-      if (dash > 0) {
-        raw = this.bundles[resolvedLocale.substring(0, dash)];
-      }
+    if (this.cachedLocale === resolvedLocale && this.cachedStrings !== undefined) {
+      return this.cachedStrings;
     }
-    if (raw === undefined) {
-      raw = this.bundles['en'];
+    if (!this.resources) { return fb; }
+    let raw: Record<string, string> | undefined = undefined;
+    try {
+      raw = readLocale(this.resources.getRawFileContentSync('i18n_strings.json'), resolvedLocale, true);
+      if (raw === undefined) { return fb; }
+      const extra = readLocale(this.resources.getRawFileContentSync('extra_strings.json'), resolvedLocale, false);
+      this.cachedStrings = this.buildStrings(raw, extra ?? {}, fb);
+      this.cachedLocale = resolvedLocale;
+      return this.cachedStrings;
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'Failed to load language resources: %{public}s', JSON.stringify(err));
+      return raw === undefined ? fb : this.buildStrings(raw, {}, fb);
     }
-    if (raw === undefined) {
-      return fb;
-    }
+  }
 
+  private buildStrings(raw: Record<string, string>, extra: Record<string, string>, fb: AppLocaleStrings): AppLocaleStrings {
     return {
-      extra: this.extras[resolvedLocale] ?? this.extras['en'] ?? {},
+      extra: extra,
       appName: pick(raw, fb.appName, 'appName'),
       navDashboard: pick(raw, fb.navDashboard, 'navDashboard'),
       navProxies: pick(raw, fb.navProxies, 'navProxies'),

@@ -6,6 +6,7 @@ import (
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/common/yaml"
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
 	C "github.com/metacubex/mihomo/constant"
@@ -72,9 +73,37 @@ func previewProviders(raw *config.RawConfig) {
 	}
 }
 
+func closeTemporaryProviders(cfg *config.Config) {
+	for _, p := range cfg.Providers {
+		if c, ok := p.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	}
+	for _, p := range cfg.RuleProviders {
+		if c, ok := p.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	}
+}
+
 var previewMu sync.Mutex
+var previewParsed bool // guarded by previewMu, set only by UI validation and preview
 var cancelMu sync.Mutex
 var cancelTest context.CancelFunc
+
+// Called asynchronously on UI background/pressure, never on the tunnel path.
+// Wait for an in-flight parse or delay test to finish before dropping its caches.
+func releasePreviewGeoCaches() bool {
+	previewMu.Lock()
+	defer previewMu.Unlock()
+	if !previewParsed {
+		return false
+	}
+	previewParsed = false
+	geodata.ClearGeoSiteCache()
+	geodata.ClearGeoIPCache()
+	return true
+}
 
 func stopPreview() {
 	cancelMu.Lock()
@@ -98,16 +127,7 @@ func runPreview(ctx context.Context, raw *config.RawConfig, saved, url string, n
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range cfg.Providers {
-		if c, ok := p.(interface{ Close() error }); ok {
-			defer c.Close()
-		}
-	}
-	for _, p := range cfg.RuleProviders {
-		if c, ok := p.(interface{ Close() error }); ok {
-			defer c.Close()
-		}
-	}
+	defer closeTemporaryProviders(cfg)
 	restoreChoices(cfg.Proxies, saved)
 	nodes := make(map[string]C.Proxy)
 	for name, p := range cfg.Proxies {

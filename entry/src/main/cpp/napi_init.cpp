@@ -351,6 +351,40 @@ napi_value NapiValidateConfigAsync(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+napi_value NapiQueryHeap(napi_env env, napi_callback_info) {
+    uint64_t objects = 0, live = 0, freeKb = 0, trims = 0;
+    ClashQueryHeap(&objects, &live, &freeKb, &trims);
+    napi_value result = nullptr;
+    napi_create_object(env, &result);
+    auto set = [&](const char *key, uint64_t value) {
+        napi_value number = nullptr;
+        napi_create_double(env, static_cast<double>(value), &number);
+        napi_set_named_property(env, result, key, number);
+    };
+    set("objectsKb", objects);
+    set("liveKb", live);
+    set("freeKb", freeKb);
+    set("trims", trims);
+    return result;
+}
+
+napi_value NapiSetLogCapture(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value arg = nullptr;
+    bool enabled = false;
+    if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+        napi_get_value_bool(env, arg, &enabled) != napi_ok) {
+        return MakeInt32(env, -1);
+    }
+    ClashSetLogCapture(enabled ? 1 : 0);
+    return MakeInt32(env, 0);
+}
+
+napi_value NapiTrimMemory(napi_env env, napi_callback_info) {
+    ClashTrimMemory();
+    return MakeInt32(env, 0);
+}
+
 napi_value NapiQueryTraffic(napi_env env, napi_callback_info info) {
     (void)info;
     uint64_t upNow = 0;
@@ -500,6 +534,9 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"cancelPreview", nullptr, CancelPreview, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backupAsync", nullptr, BackupAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"validateConfigAsync", nullptr, NapiValidateConfigAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"queryHeap", nullptr, NapiQueryHeap, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setLogCapture", nullptr, NapiSetLogCapture, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"trimMemory", nullptr, NapiTrimMemory, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"queryTraffic", nullptr, NapiQueryTraffic, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"queryLogs", nullptr, NapiQueryLogs, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setMode", nullptr, NapiSetMode, nullptr, nullptr, nullptr, napi_default, nullptr},

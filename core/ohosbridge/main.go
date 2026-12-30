@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -43,6 +44,7 @@ import (
 )
 
 type startParams struct {
+	InspectHints   bool
 	InspectDNS     bool
 	ChoicesJson    string
 	TestUrl        string
@@ -140,10 +142,20 @@ var (
 
 	logMu   sync.Mutex
 	logSeq  int64
-	logRing = make([]logEntry, 0, maxLogEntries)
+	logRing [maxLogEntries]logEntry
 )
 
+var pauseLogCapture atomic.Bool
+
+//export ClashSetLogCapture
+func ClashSetLogCapture(enabled C.int) {
+	pauseLogCapture.Store(enabled == 0)
+}
+
 func appendLog(level, payload string) {
+	if pauseLogCapture.Load() {
+		return
+	}
 	nowStr := time.Now().Format("15:04:05")
 	logMu.Lock()
 	logSeq++
@@ -153,12 +165,7 @@ func appendLog(level, payload string) {
 		Level:   level,
 		Payload: payload,
 	}
-	if len(logRing) >= maxLogEntries {
-		copy(logRing, logRing[1:])
-		logRing[maxLogEntries-1] = entry
-	} else {
-		logRing = append(logRing, entry)
-	}
+	logRing[(logSeq-1)%maxLogEntries] = entry
 	logMu.Unlock()
 }
 
@@ -169,14 +176,14 @@ func getLogsSince(sinceSeq int64, maxCount int) logQueryResponse {
 	logMu.Lock()
 	defer logMu.Unlock()
 
-	res := make([]logEntry, 0, len(logRing))
-	for _, it := range logRing {
-		if it.Seq > sinceSeq {
-			res = append(res, it)
-		}
+	// A replacement VPN process starts its own sequence at one.
+	if sinceSeq > logSeq || sinceSeq < 0 {
+		sinceSeq = 0
 	}
-	if len(res) > maxCount {
-		res = res[len(res)-maxCount:]
+	first := max(sinceSeq, logSeq-int64(maxCount))
+	res := make([]logEntry, 0, logSeq-first)
+	for i := first; i < logSeq; i++ {
+		res = append(res, logRing[i%maxLogEntries])
 	}
 	return logQueryResponse{
 		Logs:    res,
@@ -681,6 +688,21 @@ func ClashCancelPreview() { stopPreview() }
 
 //export ClashPreview
 func ClashPreview(input *C.char) *C.char {
+	var p startParams
+	if json.Unmarshal([]byte(C.GoString(input)), &p) != nil {
+		return nil
+	}
+	if p.InspectHints {
+		buf, err := os.ReadFile(p.ConfigPath)
+		if err != nil {
+			return nil
+		}
+		var ov dnsOverrides
+		if p.OverrideJson != "" && json.Unmarshal([]byte(p.OverrideJson), &ov) != nil {
+			return nil
+		}
+		return C.CString(profileHintsWithOverrides(buf, ov))
+	}
 	previewMu.Lock()
 	defer previewMu.Unlock()
 	stateMu.Lock()
@@ -694,10 +716,6 @@ func ClashPreview(input *C.char) *C.char {
 	cancelTest = cancel
 	cancelMu.Unlock()
 	defer cancel()
-	var p startParams
-	if json.Unmarshal([]byte(C.GoString(input)), &p) != nil {
-		return nil
-	}
 	buf, err := os.ReadFile(p.ConfigPath)
 	if err != nil {
 		return nil
@@ -717,6 +735,7 @@ func ClashPreview(input *C.char) *C.char {
 		return nil
 	}
 	applyOverrides(raw, p.OverrideJson, p.MetaJson, "", "", p.SystemDNS)
+	previewParsed = true
 	out, err := runPreview(ctx, raw, p.ChoicesJson, p.TestUrl, p.Names)
 	if err != nil {
 		return nil
@@ -762,10 +781,35 @@ func ClashValidateConfig(homeDir, configPath *C.char, proxyCount, groupCount, ru
 		*ruleCount = C.int32_t(len(rawCfg.Rule))
 	}
 
-	if _, err := config.ParseRawConfig(rawCfg); err != nil {
+	previewParsed = true
+	cfg, err := config.ParseRawConfig(rawCfg)
+	if err != nil {
 		return C.CString(err.Error())
 	}
+	// Validation runs in the UI process. Do not retain provider health checks there.
+	closeTemporaryProviders(cfg)
 	return nil
+}
+
+//export ClashQueryHeap
+func ClashQueryHeap(objectsKB, liveKB, freeKB, trims *C.uint64_t) {
+	h := readHeap()
+	*objectsKB = C.uint64_t(h.objects >> 10)
+	*liveKB = C.uint64_t(h.live >> 10)
+	*freeKB = C.uint64_t(h.free >> 10)
+	*trims = C.uint64_t(h.trims)
+}
+
+//export ClashTrimMemory
+func ClashTrimMemory() {
+	stateMu.Lock()
+	running := isRunning
+	stateMu.Unlock()
+	if running {
+		requestTrim(nil)
+		return
+	}
+	requestTrim(releasePreviewGeoCaches)
 }
 
 //export ClashSetMode

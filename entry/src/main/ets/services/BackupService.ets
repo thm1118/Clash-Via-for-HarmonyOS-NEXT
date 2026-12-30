@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import native from 'libclash_napi.so';
 import { storageService } from './StorageService';
-import { AppPreferences, NetworkSettings, OverrideSettings, MetaFeatureSettings, ProfileItem, APP_VERSION_NAME } from '../model/Types';
+import { subscriptionMuteList, DEFAULT_MENU_TRANSPARENCY, AppPreferences, NetworkSettings, OverrideSettings, MetaFeatureSettings, ProfileItem, APP_VERSION_NAME } from '../model/Types';
 
 export interface ArchiveBackgroundImages {
   light?: string;
@@ -16,6 +16,17 @@ export interface Archive {
   created: number;
   profiles: ProfileItem[];
   documents: string[];
+}
+
+// Format 1 is the original full backup. Format 2 deliberately omits every settings section.
+const FULL_FORMAT = 1;
+const PROFILES_FORMAT = 2;
+
+export function hasBackupSettings(data: Archive): boolean {
+  return data.format === FULL_FORMAT;
+}
+
+interface FullArchive extends Archive {
   preferences: AppPreferences;
   network: NetworkSettings;
   override: OverrideSettings;
@@ -27,7 +38,8 @@ const MAX_BACKGROUND_BYTES = 8 * 1024 * 1024;
 const MAX_BACKGROUND_BASE64_CHARS = 11 * 1024 * 1024;
 const BACKGROUND_PREF_KEYS: string[] = [
   'backgroundLightMode', 'backgroundDarkMode', 'backgroundLightColor', 'backgroundDarkColor',
-  'backgroundLightImage', 'backgroundDarkImage', 'powerSaving'
+  'backgroundLightImage', 'backgroundDarkImage', 'powerSaving', 'menuTransparency', 'enhancedRecovery',
+  'profileAlerts', 'mutedAlerts', 'alertDefaultsV2', 'coreLogEnabled', 'processLogEnabled'
 ];
 
 function checkSettings(value: Object, defaults: Object, optionalKeys: string[] = []): void {
@@ -52,6 +64,10 @@ function checkCustomAppRecords(network: NetworkSettings): void {
     if (!item || typeof item.bundleName !== 'string' || typeof item.name !== 'string' ||
         typeof item.developer !== 'string' || item.bundleName.length === 0 || item.bundleName.length > 160 ||
         item.name.length > 100 || item.developer.length > 100) { throw new Error('apps'); }
+    if (item.iconData !== undefined && (typeof item.iconData !== 'string' || item.iconData.length > 32768 ||
+        (item.iconData.length > 0 && !/^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(item.iconData)))) {
+      throw new Error('apps');
+    }
     if (item.iconUrl !== undefined && (typeof item.iconUrl !== 'string' || item.iconUrl.length > 500)) {
       throw new Error('apps');
     }
@@ -101,9 +117,17 @@ function writeBinaryFile(path: string, bytes: Uint8Array): void {
   }
 }
 
-export async function exportBackup(context: common.UIAbilityContext, password: string): Promise<boolean> {
+function buildArchive(includeSettings: boolean): Archive {
   const profiles = storageService.loadProfiles();
   if (profiles.length > 500) { throw new Error('profiles'); }
+  if (!includeSettings && profiles.length === 0) { throw new Error('emptyProfiles'); }
+  const documents = profiles.map((p: ProfileItem) => fs.readTextSync(p.filePath));
+  if (!includeSettings) {
+    const compact: Archive = {
+      format: PROFILES_FORMAT, version: APP_VERSION_NAME, created: Date.now(), profiles: profiles, documents: documents
+    };
+    return compact;
+  }
   const preferences = storageService.loadPreferences();
   // v1.1.0 reads a single flag instead of the two per-theme modes.
   preferences.colorfulBackground = preferences.backgroundLightMode === 'gradient' ||
@@ -117,16 +141,22 @@ export async function exportBackup(context: common.UIAbilityContext, password: s
     const encoded = encodeFileBase64(preferences.backgroundDarkImage);
     if (encoded.length > 0) { backgroundImages.dark = encoded; }
   }
-  const data: Archive = {
-    format: 1, version: APP_VERSION_NAME, created: Date.now(), profiles: profiles,
-    documents: profiles.map((p: ProfileItem) => fs.readTextSync(p.filePath)),
+  const data: FullArchive = {
+    format: FULL_FORMAT, version: APP_VERSION_NAME, created: Date.now(), profiles: profiles,
+    documents: documents,
     preferences: preferences, network: storageService.loadNetworkSettings(),
     override: storageService.loadOverrideSettings(), meta: storageService.loadMetaSettings(),
     backgroundImages: backgroundImages
   };
+  return data;
+}
+
+export async function exportBackup(context: common.UIAbilityContext, password: string,
+  includeSettings: boolean = true): Promise<boolean> {
+  const data = buildArchive(includeSettings);
   const encrypted = await native.backupAsync(password, JSON.stringify(data), true);
   const opts = new picker.DocumentSaveOptions();
-  opts.newFileNames = ['Clash-Via-' + data.created + '.cnb'];
+  opts.newFileNames = [(includeSettings ? 'Clash-Via-' : 'Clash-Via-Profiles-') + data.created + '.cnb'];
   const paths = await new picker.DocumentViewPicker(context).save(opts);
   if (!paths.length) { return false; }
   const file = fs.openSync(paths[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
@@ -158,26 +188,19 @@ export async function previewBackup(context: common.UIAbilityContext, password: 
     text = util.TextDecoder.create('utf-8').decodeToString(bytes);
   } finally { fs.closeSync(file); }
   const data = JSON.parse(await native.backupAsync(password, text, false)) as Archive;
-  if (data.format !== 1 || !Number.isFinite(data.created) || typeof data.version !== 'string' ||
+  if (!data || (data.format !== FULL_FORMAT && data.format !== PROFILES_FORMAT) || !Number.isFinite(data.created) || typeof data.version !== 'string' ||
       !/^\d+\.\d+\.\d+([+-][a-zA-Z0-9.-]+)?$/.test(data.version) ||
       !Array.isArray(data.profiles) || !Array.isArray(data.documents) || data.profiles.length > 500 ||
       data.profiles.length !== data.documents.length) { throw new Error('archive'); }
-  checkSettings(data.preferences, new AppPreferences(), BACKGROUND_PREF_KEYS);
-  if (data.preferences.powerSaving === undefined) { data.preferences.powerSaving = true; }
-  checkSettings(data.network, new NetworkSettings(), ['customAppRecords']);
-  checkSettings(data.override, new OverrideSettings(), ['oneClickDns', 'dnsProxyNameserver']);
-  checkSettings(data.meta, new MetaFeatureSettings(), ['delayDefaultsV3', 'unifiedDelay']);
-  if (data.meta.delayDefaultsV3 !== true || data.meta.unifiedDelay === undefined) {
-    data.meta.unifiedDelay = 'true';
-    data.meta.delayDefaultsV3 = true;
+  if (hasBackupSettings(data)) {
+    validateFullArchive(data as FullArchive);
+  } else {
+    const fields = Object.keys(data);
+    if (data.profiles.length === 0 || fields.some((key: string) =>
+      ['format', 'version', 'created', 'profiles', 'documents'].indexOf(key) < 0)) {
+      throw new Error('archive');
+    }
   }
-  const hadLightMode: boolean = data.preferences.backgroundLightMode !== undefined;
-  const hadDarkMode: boolean = data.preferences.backgroundDarkMode !== undefined;
-  const legacyColorful: boolean = data.preferences.colorfulBackground !== false;
-  if (!hadLightMode) { data.preferences.backgroundLightMode = legacyColorful ? 'gradient' : 'default'; }
-  if (!hadDarkMode) { data.preferences.backgroundDarkMode = legacyColorful ? 'gradient' : 'default'; }
-  checkCustomAppRecords(data.network);
-  checkBackgroundImages(data.backgroundImages);
   for (let i = 0; i < data.profiles.length; i++) {
     const item = data.profiles[i];
     if (!item || (item.presetDns !== undefined && typeof item.presetDns !== 'boolean') ||
@@ -189,10 +212,75 @@ export async function previewBackup(context: common.UIAbilityContext, password: 
   return data;
 }
 
+function validateFullArchive(data: FullArchive): void {
+  checkSettings(data.preferences, new AppPreferences(), BACKGROUND_PREF_KEYS);
+  if (data.preferences.menuTransparency === undefined) { data.preferences.menuTransparency = DEFAULT_MENU_TRANSPARENCY; }
+  if (data.preferences.powerSaving === undefined) { data.preferences.powerSaving = true; }
+  if (data.preferences.profileAlerts === undefined) { data.preferences.profileAlerts = true; }
+  data.preferences.mutedAlerts = subscriptionMuteList(data.preferences.mutedAlerts, data.preferences.alertDefaultsV2 === true);
+  data.preferences.alertDefaultsV2 = true;
+  data.preferences.coreLogEnabled = data.preferences.coreLogEnabled !== false;
+  data.preferences.processLogEnabled = data.preferences.processLogEnabled === true;
+  if (data.preferences.enhancedRecovery === undefined) { data.preferences.enhancedRecovery = true; }
+  checkSettings(data.network, new NetworkSettings(), ['customAppRecords']);
+  checkSettings(data.override, new OverrideSettings(), ['oneClickDns', 'dnsProxyNameserver']);
+  checkSettings(data.meta, new MetaFeatureSettings(), ['delayDefaultsV3', 'unifiedDelay']);
+  if (data.meta.delayDefaultsV3 !== true || data.meta.unifiedDelay === undefined) {
+    data.meta.unifiedDelay = 'true';
+    data.meta.delayDefaultsV3 = true;
+  }
+  const hadLightMode: boolean = data.preferences.backgroundLightMode !== undefined;
+  const hadDarkMode: boolean = data.preferences.backgroundDarkMode !== undefined;
+  const legacyColorful: boolean = data.preferences.colorfulBackground === true;
+  if (!hadLightMode) { data.preferences.backgroundLightMode = legacyColorful ? 'gradient' : 'default'; }
+  if (!hadDarkMode) { data.preferences.backgroundDarkMode = legacyColorful ? 'gradient' : 'default'; }
+  checkCustomAppRecords(data.network);
+  checkBackgroundImages(data.backgroundImages);
+}
+
+function restoreImages(context: common.UIAbilityContext, data: FullArchive, stagedImages: string[]): void {
+  const imageDir = `${context.filesDir}/backgrounds`;
+  let lightImage = '';
+  let darkImage = '';
+  const helper = new util.Base64Helper();
+  const archiveImages = data.backgroundImages;
+  if (archiveImages !== undefined) {
+    if (archiveImages.light !== undefined) {
+      const bytes = helper.decodeSync(archiveImages.light);
+      if (bytes.byteLength <= 0 || bytes.byteLength > MAX_BACKGROUND_BYTES) { throw new Error('background'); }
+      if (!fs.accessSync(imageDir)) { fs.mkdirSync(imageDir, true); }
+      lightImage = `${imageDir}/restore-${Date.now()}-light.jpg`;
+      writeBinaryFile(lightImage, bytes);
+      stagedImages.push(lightImage);
+      if (fs.statSync(lightImage).size !== bytes.byteLength) { throw new Error('write'); }
+    }
+    if (archiveImages.dark !== undefined) {
+      const bytes = helper.decodeSync(archiveImages.dark);
+      if (bytes.byteLength <= 0 || bytes.byteLength > MAX_BACKGROUND_BYTES) { throw new Error('background'); }
+      if (!fs.accessSync(imageDir)) { fs.mkdirSync(imageDir, true); }
+      darkImage = `${imageDir}/restore-${Date.now()}-dark.jpg`;
+      writeBinaryFile(darkImage, bytes);
+      stagedImages.push(darkImage);
+      if (fs.statSync(darkImage).size !== bytes.byteLength) { throw new Error('write'); }
+    }
+  }
+  data.preferences.backgroundLightImage = lightImage;
+  data.preferences.backgroundDarkImage = darkImage;
+  if (lightImage.length === 0 && data.preferences.backgroundLightMode === 'image') {
+    data.preferences.backgroundLightMode = 'default';
+  }
+  if (darkImage.length === 0 && data.preferences.backgroundDarkMode === 'image') {
+    data.preferences.backgroundDarkMode = 'default';
+  }
+}
+
 // Never accept paths from the archive. Publish the profile index last.
-export async function restoreBackup(context: common.UIAbilityContext, data: Archive): Promise<void> {
+export async function restoreBackup(context: common.UIAbilityContext, data: Archive,
+  includeSettings: boolean = hasBackupSettings(data)): Promise<void> {
+  if (includeSettings && !hasBackupSettings(data)) { throw new Error('settings'); }
+  if (!includeSettings && data.profiles.length === 0) { throw new Error('emptyProfiles'); }
   const old = storageService.loadProfiles();
-  const oldPreferences = storageService.loadPreferences();
+  const oldPreferences = includeSettings ? storageService.loadPreferences() : undefined;
   const staged: string[] = [];
   const stagedImages: string[] = [];
   const previous: boolean[] = [];
@@ -212,42 +300,17 @@ export async function restoreBackup(context: common.UIAbilityContext, data: Arch
       if (!result.ok) { throw new Error('yaml'); }
     }
     if (storageService.loadVpnState().running) { throw new Error('running'); }
-    const imageDir = `${context.filesDir}/backgrounds`;
-    let lightImage = '';
-    let darkImage = '';
-    const helper = new util.Base64Helper();
-    const archiveImages = data.backgroundImages;
-    if (archiveImages !== undefined) {
-      if (archiveImages.light !== undefined) {
-        const bytes = helper.decodeSync(archiveImages.light);
-        if (bytes.byteLength <= 0 || bytes.byteLength > MAX_BACKGROUND_BYTES) { throw new Error('background'); }
-        if (!fs.accessSync(imageDir)) { fs.mkdirSync(imageDir, true); }
-        lightImage = `${imageDir}/restore-${Date.now()}-light.jpg`;
-        writeBinaryFile(lightImage, bytes);
-        stagedImages.push(lightImage);
-        if (fs.statSync(lightImage).size !== bytes.byteLength) { throw new Error('write'); }
-      }
-      if (archiveImages.dark !== undefined) {
-        const bytes = helper.decodeSync(archiveImages.dark);
-        if (bytes.byteLength <= 0 || bytes.byteLength > MAX_BACKGROUND_BYTES) { throw new Error('background'); }
-        if (!fs.accessSync(imageDir)) { fs.mkdirSync(imageDir, true); }
-        darkImage = `${imageDir}/restore-${Date.now()}-dark.jpg`;
-        writeBinaryFile(darkImage, bytes);
-        stagedImages.push(darkImage);
-        if (fs.statSync(darkImage).size !== bytes.byteLength) { throw new Error('write'); }
-      }
+    const names: string[] = [];
+    const files: string[] = [];
+    if (includeSettings) {
+      const full = data as FullArchive;
+      restoreImages(context, full, stagedImages);
+      names.push('preferences', 'network', 'override', 'meta');
+      files.push(JSON.stringify(full.preferences), JSON.stringify(full.network),
+        JSON.stringify(full.override), JSON.stringify(full.meta));
     }
-    data.preferences.backgroundLightImage = lightImage;
-    data.preferences.backgroundDarkImage = darkImage;
-    if (lightImage.length === 0 && data.preferences.backgroundLightMode === 'image') {
-      data.preferences.backgroundLightMode = 'gradient';
-    }
-    if (darkImage.length === 0 && data.preferences.backgroundDarkMode === 'image') {
-      data.preferences.backgroundDarkMode = 'gradient';
-    }
-    const names = ['preferences', 'network', 'override', 'meta', 'profiles'];
-    const files = [JSON.stringify(data.preferences), JSON.stringify(data.network), JSON.stringify(data.override),
-      JSON.stringify(data.meta), JSON.stringify(data.profiles)];
+    names.push('profiles');
+    files.push(JSON.stringify(data.profiles));
     for (let i = 0; i < names.length; i++) {
       const path = context.filesDir + '/config/' + names[i] + '.json';
       const tmp = path + '.restore';
@@ -275,11 +338,13 @@ export async function restoreBackup(context: common.UIAbilityContext, data: Arch
   }
   changed.forEach((path: string) => storageService.deleteProfileYaml(path + '.previous'));
   old.forEach((p: ProfileItem) => storageService.deleteProfileYaml(p.filePath));
-  if (oldPreferences.backgroundLightImage.length > 0 && oldPreferences.backgroundLightImage !== data.preferences.backgroundLightImage &&
+  if (!oldPreferences) { return; }
+  const restored = (data as FullArchive).preferences;
+  if (oldPreferences.backgroundLightImage.length > 0 && oldPreferences.backgroundLightImage !== restored.backgroundLightImage &&
       oldPreferences.backgroundLightImage.startsWith(`${context.filesDir}/backgrounds/`) && fs.accessSync(oldPreferences.backgroundLightImage)) {
     fs.unlinkSync(oldPreferences.backgroundLightImage);
   }
-  if (oldPreferences.backgroundDarkImage.length > 0 && oldPreferences.backgroundDarkImage !== data.preferences.backgroundDarkImage &&
+  if (oldPreferences.backgroundDarkImage.length > 0 && oldPreferences.backgroundDarkImage !== restored.backgroundDarkImage &&
       oldPreferences.backgroundDarkImage.startsWith(`${context.filesDir}/backgrounds/`) && fs.accessSync(oldPreferences.backgroundDarkImage)) {
     fs.unlinkSync(oldPreferences.backgroundDarkImage);
   }

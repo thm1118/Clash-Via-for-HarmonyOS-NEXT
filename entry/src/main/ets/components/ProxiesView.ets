@@ -32,10 +32,11 @@ export struct ProxiesView {
   @Prop previewHint: string = '';
   @Prop isRunning: boolean = false;
   @Prop mode: TunnelMode = 'rule';
-  @Prop groups: ProxyGroup[] = [];
-  @Prop nodeMap: Record<string, ProxyNode> = {};
-  @Prop proxyProviders: ProxyProviderItem[] = [];
-  @Prop ruleProviders: RuleProviderItem[] = [];
+  // Read the page's snapshots directly. Sort only the locally constructed rows.
+  @Link groups: ProxyGroup[];
+  @Link nodeMap: Record<string, ProxyNode>;
+  @Link proxyProviders: ProxyProviderItem[];
+  @Link ruleProviders: RuleProviderItem[];
   @Prop activeGroupIndex: number = 0;
   @Prop sortMode: ProxySortMode = 'default';
   @Prop testingGroupName: string = '';

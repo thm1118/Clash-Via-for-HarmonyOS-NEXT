@@ -1,7 +1,8 @@
+import { ALERT_GROUPS, AlertGroup } from '../services/ProfileAlerts';
 import { BackupPanel } from './BackupPanel';
 import { common } from '@kit.AbilityKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { SearchField, GlassSurface, GlassMenu, MenuAnchor, settle, layerTransition, NativeControl } from './Glass';
+import { helpPopup, SearchField, DialogField, dialogOption, GlassSurface, GlassMenu, MenuAnchor, settle, layerTransition, NativeControl } from './Glass';
 import { SlidingSelection } from './SlidingSelection';
 ﻿import {
   AccessControlMode,
@@ -15,6 +16,7 @@ import { SlidingSelection } from './SlidingSelection';
   CLASH_WIKI_URL,
   CMFA_GITHUB_URL,
   DEFAULT_TRANSPARENCY,
+  DEFAULT_MENU_TRANSPARENCY,
   FONT_SCALE_STEPS,
   formatBytes,
   GeoFileStatus,
@@ -40,6 +42,7 @@ import {
   deleteBackgroundImage,
   inspectBackgroundImage,
   normalizeBackgroundColor,
+  readAppIcon,
   saveBackgroundImage
 } from '../services/BackgroundService';
 import { searchStoreApps, StoreSearchItem } from '../services/AppStoreSearchService';
@@ -51,7 +54,7 @@ import {
 } from '../services/LocaleService';
 import { copyToClipboard, openExternalUrl, showToast } from '../utils/FileHelper';
 
-const BACKGROUND_MODES: BackgroundMode[] = ['gradient', 'default', 'color', 'image'];
+const BACKGROUND_MODES: BackgroundMode[] = ['default', 'gradient', 'color', 'image'];
 const BACKGROUND_LIGHT_SWATCHES: string[] = ['#E7EBF2', '#F7F8FA', '#E8F1FF', '#F1EAFE', '#E7F6EE', '#FFF1E2'];
 const BACKGROUND_DARK_SWATCHES: string[] = ['#080C13', '#111827', '#142033', '#1C1830', '#0D2428', '#2A1C17'];
 
@@ -188,6 +191,8 @@ const APP_CATEGORY_LIST: AppCategory[] = [
   'all'
 ];
 
+const PROJECT_URL = 'https://github.com/xyxkgjx/Clash-Via-for-HarmonyOS-NEXT';
+
 @Component
 struct SettingSwitchRow {
   @Prop icon: Resource | null = null;
@@ -220,11 +225,11 @@ struct SettingSwitchRow {
               .width(32).height(32).textAlign(TextAlign.Center)
               .accessibilityText(this.helpText)
               .onClick(() => { this.showHelp = !this.showHelp; })
-              .bindPopup(this.showHelp, {
+              .bindPopup(this.showHelp, helpPopup({
                 message: this.helpText,
                 placement: Placement.Top,
                 onStateChange: (state) => { this.showHelp = state.isVisible; }
-              })
+              }, this.palette))
           }
         }
         if (this.desc.length > 0) {
@@ -314,10 +319,10 @@ struct SettingValueRow {
               .width(32).height(32).textAlign(TextAlign.Center)
               .accessibilityText(this.helpText)
               .onClick(() => { this.showInfo = !this.showInfo; })
-              .bindPopup(this.showInfo, {
+              .bindPopup(this.showInfo, helpPopup({
                 message: this.helpText, placement: Placement.Top,
                 onStateChange: (state) => { this.showInfo = state.isVisible; }
-              })
+              }, this.palette))
           }
         }
         if (this.detail.length > 0) {
@@ -447,7 +452,7 @@ export struct SettingsView {
   onResetMeta: () => void = () => {};
   onImportGeoFile: (fileName: string) => void = () => {};
   onRestoring: (active: boolean) => void = () => {};
-  onRestored: () => void = () => {};
+  onRestored: (withSettings: boolean) => void = () => {};
   onCheckUpdate: () => void = () => {};
   onViewAgreement: () => void = () => {};
 
@@ -892,11 +897,11 @@ export struct SettingsView {
     if (this.backgroundTarget === 'dark') {
       old = next.backgroundDarkImage;
       next.backgroundDarkImage = '';
-      if (next.backgroundDarkMode === 'image') { next.backgroundDarkMode = 'gradient'; }
+      if (next.backgroundDarkMode === 'image') { next.backgroundDarkMode = 'default'; }
     } else {
       old = next.backgroundLightImage;
       next.backgroundLightImage = '';
-      if (next.backgroundLightMode === 'image') { next.backgroundLightMode = 'gradient'; }
+      if (next.backgroundLightMode === 'image') { next.backgroundLightMode = 'default'; }
     }
     this.onUpdatePrefs(next);
     if (old.length > 0) { deleteBackgroundImage(context, old); }
@@ -1000,6 +1005,7 @@ export struct SettingsView {
   private customAppIcon(pkg: string): string {
     for (let i = 0; i < this.netSettings.customAppRecords.length; i++) {
       const item = this.netSettings.customAppRecords[i];
+      if (item.bundleName === pkg && item.iconData) { return 'data:image/png;base64,' + item.iconData; }
       const iconUrl = item.iconUrl ?? '';
       if (item.bundleName === pkg && iconUrl.length > 0) { return iconUrl; }
     }
@@ -1037,27 +1043,50 @@ export struct SettingsView {
     this.onUpdateNetwork(next);
   }
 
+  @State private editingPackage: string = '';
+  @State private packageAlias: string = '';
+  @State private packageIcon: string = '';
+  @State private iconRevision: number = 0;
+  private iconRequest: number = 0;
+
+  private async pickPackageIcon(): Promise<void> {
+    const request = ++this.iconRequest;
+    try {
+      const options = new photoAccessHelper.PhotoSelectOptions();
+      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      options.maxSelectNumber = 1;
+      const result = await new photoAccessHelper.PhotoViewPicker().select(options);
+      if (!result.photoUris?.length) { return; }
+      const data = await readAppIcon(result.photoUris[0]);
+      if (this.showAddAppModal && request === this.iconRequest) { this.packageIcon = data; }
+    } catch (err) {
+      showToast(this.getUIContext(), this.strings.extra['bgPickFailed']);
+    }
+  }
+
   private addCustomBundle(pkgRaw: string): boolean {
     const pkg = pkgRaw.trim();
-    if (pkg.length === 0) {
+    const prev = this.editingPackage;
+    const next = this.netSettings.clone();
+    if (pkg.length > 160 || !/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(pkg) ||
+      (pkg !== prev && (this.isCatalogBundle(pkg) || next.customPackages.includes(pkg) ||
+       next.accessControlPackages.includes(pkg) || next.customAppRecords.some((r: CustomAppRecord) => r.bundleName === pkg)))) {
+      showToast(this.getUIContext(), this.strings.extra['badPackage']);
       return false;
     }
-    const next = this.netSettings.clone();
-    let inCatalog = false;
-    for (let i = 0; i < this.appCatalog.length; i++) {
-      if (this.appCatalog[i].bundleName === pkg) {
-        inCatalog = true;
-        break;
-      }
-    }
-    if (!inCatalog && next.customPackages.indexOf(pkg) < 0) {
-      next.customPackages.push(pkg);
-    }
-    if (next.accessControlPackages.indexOf(pkg) < 0) {
-      next.accessControlPackages.push(pkg);
-    }
+    const index = next.customPackages.indexOf(prev);
+    if (index >= 0) { next.customPackages[index] = pkg; } else { next.customPackages.push(pkg); }
+    const selected = next.accessControlPackages.indexOf(prev);
+    if (!prev) { next.accessControlPackages.push(pkg); }
+    else if (selected >= 0) { next.accessControlPackages[selected] = pkg; }
+    next.customAppRecords = next.customAppRecords.filter((r: CustomAppRecord) => r.bundleName !== prev);
+    next.customAppRecords.push({ bundleName: pkg, name: this.packageAlias.trim().slice(0, 100),
+      developer: '', iconData: this.packageIcon });
     this.onUpdateNetwork(next);
-    this.newBundleInput = '';
+    this.netSettings = next;
+    this.iconRevision++;
+    if (!prev) { this.appCategory = 'selected'; }
+    this.closeAddAppModal();
     return true;
   }
 
@@ -1085,7 +1114,7 @@ export struct SettingsView {
   }
 
   private isStoreBundle(pkg: string): boolean {
-    return this.customAppIcon(pkg).length > 0;
+    return this.netSettings.customAppRecords.some((r: CustomAppRecord) => r.bundleName === pkg && !!r.iconUrl);
   }
 
   private getAllCustomBundles(): string[] {
@@ -1129,7 +1158,7 @@ export struct SettingsView {
       if (this.appCategory === 'selected' && !this.isBundleSelected(pkg)) {
         continue;
       }
-      if (q.length === 0 || pkg.toLowerCase().indexOf(q) >= 0) {
+      if (q.length === 0 || pkg.toLowerCase().indexOf(q) >= 0 || this.customAppLabel(pkg).toLowerCase().includes(q)) {
         out.push(pkg);
       }
     }
@@ -1192,6 +1221,8 @@ export struct SettingsView {
   private goBack(): void {
     if (this.subPage === 'access_control') {
       this.openSub('network');
+    } else if (this.subPage === 'alerts') {
+      this.openSub('notice');
     } else if (this.subPage === 'language' || this.subPage === 'background') {
       this.openSub('app');
     } else if (this.subPage.length > 0) {
@@ -1208,6 +1239,7 @@ export struct SettingsView {
     if (this.subPage === 'override') { return this.strings.settingsOverride; }
     if (this.subPage === 'meta') { return this.strings.settingsMeta; }
     if (this.subPage === 'geo') { return this.strings.settingsGeo; }
+    if (this.subPage === 'alerts') { return this.strings.extra['profileAlerts']; }
     if (this.subPage === 'notice') { return this.strings.extra['backgroundNotice']; }
     if (this.subPage === 'help') { return this.strings.settingsHelp; }
     return this.strings.settingsTitle;
@@ -1494,7 +1526,9 @@ export struct SettingsView {
   buildNavRow(key: string, icon: ResourceStr, title: string, summary: string, action: () => void, showDot: boolean = false) {
     Row({ space: 12 }) {
       if (typeof icon === 'string') {
-        Text(icon).fontSize(this.sz(17)).width(28).textAlign(TextAlign.Center)
+        if (icon.length > 0) {
+          Text(icon).fontSize(this.sz(17)).width(28).textAlign(TextAlign.Center)
+        }
       } else {
         Image(icon).width(32).height(32)
       }
@@ -1651,40 +1685,154 @@ export struct SettingsView {
   }
 
   @Builder
+  buildAlertsSubPage() {
+    Column({ space: 18 }) {
+      Column() {
+        SettingSwitchRow({
+          title: this.strings.extra['profileAlerts'], desc: this.strings.extra['alertsAbout'],
+          isOn: this.prefs.profileAlerts, fontScale: this.fontScale, palette: this.palette,
+          onToggle: (on: boolean) => {
+            const next = this.prefs.clone();
+            next.profileAlerts = on;
+            this.onUpdatePrefs(next);
+          }
+        })
+      }.width('100%').borderRadius(18).attributeModifier(new GlassSurface(this.palette)).clip(true)
+      ForEach(ALERT_GROUPS, (group: AlertGroup, index: number) => {
+        Column({ space: 7 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.info_circle_fill')).fontSize(15)
+              .fontColor([index === 0 ? this.palette.danger :
+                (index === 1 ? (this.palette.isDark ? '#FFCE81' : '#A9580C') : (this.palette.isDark ? '#92C3FF' : '#165DB6'))])
+            Text(this.strings.extra[group.title])
+              .fontSize(this.sz(13)).fontWeight(600).fontColor(this.palette.textSecondary)
+          }.margin({ left: 12 })
+          Column() {
+            ForEach(group.codes, (code: string, pos: number) => {
+              if (pos > 0) {
+                Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 16 })
+              }
+              SettingSwitchRow({
+                title: this.strings.extra[code + 'Title'],
+                desc: this.strings.extra[code],
+                isOn: this.prefs.mutedAlerts.indexOf(code) < 0,
+                isEnabled: this.prefs.profileAlerts, fontScale: this.fontScale, palette: this.palette,
+                onToggle: (on: boolean) => {
+                  const next = this.prefs.clone();
+                  next.mutedAlerts = next.mutedAlerts.filter((key: string) => key !== code);
+                  if (!on) { next.mutedAlerts.push(code); }
+                  this.onUpdatePrefs(next);
+                }
+              })
+            }, (code: string) => code)
+          }.width('100%').borderRadius(18).attributeModifier(new GlassSurface(this.palette)).clip(true)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }, (group: AlertGroup) => group.title)
+      Button(this.strings.extra['resetChecks'], { type: ButtonType.Capsule })
+        .width('100%').height(44).fontSize(this.sz(15)).fontWeight(FontWeight.Medium)
+        .backgroundColor(this.palette.bgElevated).fontColor(this.palette.accent)
+        .onClick(() => {
+          const next = this.prefs.clone();
+          next.mutedAlerts = new AppPreferences().mutedAlerts;
+          this.onUpdatePrefs(next);
+        })
+    }.width('100%')
+  }
+
+  @Builder
   buildNoticeSubPage() {
-    Column() {
-      SettingSwitchRow({
-        title: this.strings.showTrafficNotice,
-        desc: this.strings.showTrafficNoticeDesc,
-        isOn: this.prefs.showTrafficInNotice,
-        isEnabled: true,
-        fontScale: this.fontScale,
-        palette: this.palette,
-        onToggle: (v: boolean) => {
-          const next = this.prefs.clone();
-          next.showTrafficInNotice = v;
-          this.onUpdatePrefs(next);
+    Column({ space: 18 }) {
+      Column({ space: 7 }) {
+        Text(this.strings.extra['bgRunGroup'])
+          .fontSize(this.sz(12)).fontWeight(600).fontColor(this.palette.textSecondary).margin({ left: 12 })
+        Column() {
+          SettingSwitchRow({
+            title: this.strings.extra['enhancedRecovery'],
+            desc: this.strings.extra['lowMemoryHint'] + ' ' + (this.prefs.autoRestart && this.netSettings.routeSystemTraffic ?
+              this.strings.extra['enhancedHint'] : this.strings.autoRestart + ' · ' + this.strings.routeSystemTraffic),
+            isOn: this.prefs.autoRestart && this.netSettings.routeSystemTraffic && this.prefs.enhancedRecovery,
+            isEnabled: this.prefs.autoRestart && this.netSettings.routeSystemTraffic,
+            fontScale: this.fontScale,
+            palette: this.palette,
+            onToggle: (v: boolean) => {
+              const next = this.prefs.clone();
+              next.enhancedRecovery = v;
+              this.onUpdatePrefs(next);
+            }
+          })
+          Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: this.strings.extra['powerSaving'],
+            desc: this.strings.extra['powerHint'],
+            isOn: this.prefs.powerSaving,
+            isEnabled: true,
+            fontScale: this.fontScale,
+            palette: this.palette,
+            onToggle: (v: boolean) => {
+              const next = this.prefs.clone();
+              next.powerSaving = v;
+              this.onUpdatePrefs(next);
+            }
+          })
         }
-      })
-      Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 16 })
-      SettingSwitchRow({
-        title: this.strings.extra['powerSaving'],
-        helpText: this.strings.extra['powerHint'],
-        isOn: this.prefs.powerSaving,
-        isEnabled: true,
-        fontScale: this.fontScale,
-        palette: this.palette,
-        onToggle: (v: boolean) => {
-          const next = this.prefs.clone();
-          next.powerSaving = v;
-          this.onUpdatePrefs(next);
+        .width('100%')
+        .borderRadius(18)
+        .attributeModifier(new GlassSurface(this.palette))
+        .clip(true)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Column({ space: 7 }) {
+        Text(this.strings.navLogs)
+          .fontSize(this.sz(12)).fontWeight(600).fontColor(this.palette.textSecondary).margin({ left: 12 })
+        Column() {
+          SettingSwitchRow({
+            title: this.strings.extra['showCoreLog'],
+            isOn: this.prefs.coreLogEnabled, fontScale: this.fontScale, palette: this.palette,
+            onToggle: (on: boolean) => {
+              const next = this.prefs.clone();
+              next.coreLogEnabled = on;
+              this.onUpdatePrefs(next);
+            }
+          })
+          Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 16 })
+          SettingSwitchRow({
+            title: this.strings.extra['showProcessLog'],
+            isOn: this.prefs.processLogEnabled, fontScale: this.fontScale, palette: this.palette,
+            onToggle: (on: boolean) => {
+              const next = this.prefs.clone();
+              next.processLogEnabled = on;
+              this.onUpdatePrefs(next);
+            }
+          })
+        }.width('100%').borderRadius(18).attributeModifier(new GlassSurface(this.palette)).clip(true)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Column({ space: 7 }) {
+        Text(this.strings.extra['noticeGroup'])
+          .fontSize(this.sz(12)).fontWeight(600).fontColor(this.palette.textSecondary).margin({ left: 12 })
+        Column() {
+          SettingSwitchRow({
+            title: this.strings.showTrafficNotice,
+            desc: this.strings.showTrafficNoticeDesc,
+            isOn: this.prefs.showTrafficInNotice,
+            isEnabled: true,
+            fontScale: this.fontScale,
+            palette: this.palette,
+            onToggle: (v: boolean) => {
+              const next = this.prefs.clone();
+              next.showTrafficInNotice = v;
+              this.onUpdatePrefs(next);
+            }
+          })
+          Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 14 })
+          this.buildNavRow('nav_alerts', '', this.strings.extra['profileAlerts'],
+            this.prefs.profileAlerts ? this.strings.enabled : this.strings.disabled,
+            () => { this.openSub('alerts'); })
         }
-      })
-    }
-    .width('100%')
-    .borderRadius(18)
-    .attributeModifier(new GlassSurface(this.palette))
-    .clip(true)
+        .width('100%')
+        .borderRadius(18)
+        .attributeModifier(new GlassSurface(this.palette))
+        .clip(true)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%')
   }
 
   @Builder
@@ -1701,6 +1849,7 @@ export struct SettingsView {
           this.buildNavRow('nav_notice', $r('app.media.ic_settings_notice'), this.strings.extra['backgroundNotice'],
             this.strings.extra['powerSaving'] + ' · ' + (this.prefs.powerSaving ? this.strings.enabled : this.strings.disabled),
             () => { this.openSub('notice'); })
+
         }
         .width('100%')
         .borderRadius(24)
@@ -1794,12 +1943,6 @@ export struct SettingsView {
             },
             this.latestVersionFound.length > 0
           )
-          Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 58, right: 14 })
-          this.buildNavRow('feedback', $r('app.media.ic_settings_feedback'), this.strings.extra['feedback'],
-            'xyxkgjx@foxmail.com', () => {
-              copyToClipboard('xyxkgjx@foxmail.com', this.getUIContext(),
-                this.strings.extra['copied']);
-            })
         }
         .width('100%')
         .borderRadius(24)
@@ -1930,9 +2073,8 @@ export struct SettingsView {
           Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 16 })
           Column({ space: 8 }) {
             Row() {
-              Text(this.strings.extra['alpha'])
-                .fontSize(this.sz(15)).fontColor(this.palette.textPrimary)
-              Blank()
+              Text(this.strings.extra['cardAlpha'])
+                .fontSize(this.sz(15)).fontColor(this.palette.textPrimary).layoutWeight(1)
               Text(`${this.prefs.transparency}%`).fontSize(this.sz(14)).fontWeight(600).fontColor(this.palette.accent)
               Button(this.strings.extra['reset'], { type: ButtonType.Capsule })
                 .fontSize(this.sz(12)).fontColor(this.palette.accent).fontWeight(500)
@@ -1954,8 +2096,33 @@ export struct SettingsView {
                 next.transparency = value;
                 this.onUpdatePrefs(next);
               })
-            Text(this.strings.extra['contrast'])
-              .fontSize(this.sz(12)).fontColor(this.palette.textSecondary)
+          }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
+          Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 16 })
+          Column({ space: 8 }) {
+            Row() {
+              Text(this.strings.extra['menuAlpha'])
+                .fontSize(this.sz(15)).fontColor(this.palette.textPrimary).layoutWeight(1)
+              Text(`${this.prefs.menuTransparency}%`).fontSize(this.sz(14)).fontWeight(600).fontColor(this.palette.accent)
+              Button(this.strings.extra['reset'], { type: ButtonType.Capsule })
+                .fontSize(this.sz(12)).fontColor(this.palette.accent).fontWeight(500)
+                .height(32).padding({ left: 12, right: 12 }).margin({ left: 12 })
+                .backgroundColor(this.palette.bgChipActive)
+                .enabled(this.prefs.menuTransparency !== DEFAULT_MENU_TRANSPARENCY)
+                .onClick(() => {
+                  const next = this.prefs.clone();
+                  next.menuTransparency = DEFAULT_MENU_TRANSPARENCY;
+                  this.onUpdatePrefs(next);
+                })
+            }.width('100%')
+            Slider({ value: this.prefs.menuTransparency, min: 0, max: 100, step: 5 })
+              .attributeModifier(new NativeControl(this.palette.liquid))
+              .selectedColor(this.palette.accent).trackColor(this.palette.divider)
+              .onChange((value: number) => {
+                if (value === this.prefs.menuTransparency) { return; }
+                const next = this.prefs.clone();
+                next.menuTransparency = value;
+                this.onUpdatePrefs(next);
+              })
           }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
         }
       }
@@ -2063,8 +2230,8 @@ export struct SettingsView {
 
       Column({ space: 10 }) {
         Row({ space: 10 }) {
-          this.buildBackgroundModeCard('gradient')
           this.buildBackgroundModeCard('default')
+          this.buildBackgroundModeCard('gradient')
         }.width('100%')
         Row({ space: 10 }) {
           this.buildBackgroundModeCard('color')
@@ -2317,7 +2484,7 @@ export struct SettingsView {
             Slider({ value: Math.round(this.bgCropX * 100), min: 0, max: Math.max(1, Math.round((1 - this.bgCropWidth) * 100)), step: 1 })
               .attributeModifier(new NativeControl(this.palette.liquid))
               .enabled(this.bgCropWidth < 1)
-              .selectedColor(this.palette.accent).trackColor(this.palette.bgInput)
+              .selectedColor(this.palette.accent).trackColor(dialogOption(this.palette.isDark))
               .onChange((value: number) => { this.bgCropX = Math.max(0, Math.min(1 - this.bgCropWidth, value / 100)); })
             Row() {
               Text(this.strings.extra['bgCropY']).fontSize(this.sz(12.5)).fontColor(this.palette.textSecondary)
@@ -2327,7 +2494,7 @@ export struct SettingsView {
             Slider({ value: Math.round(this.bgCropY * 100), min: 0, max: Math.max(1, Math.round((1 - this.bgCropHeight) * 100)), step: 1 })
               .attributeModifier(new NativeControl(this.palette.liquid))
               .enabled(this.bgCropHeight < 1)
-              .selectedColor(this.palette.accent).trackColor(this.palette.bgInput)
+              .selectedColor(this.palette.accent).trackColor(dialogOption(this.palette.isDark))
               .onChange((value: number) => { this.bgCropY = Math.max(0, Math.min(1 - this.bgCropHeight, value / 100)); })
             Row() {
               Text(this.strings.extra['bgCropW']).fontSize(this.sz(12.5)).fontColor(this.palette.textSecondary)
@@ -2336,7 +2503,7 @@ export struct SettingsView {
             }.width('100%')
             Slider({ value: Math.round(this.bgCropWidth * 100), min: CROP_MIN_SIZE * 100, max: 100, step: 1 })
               .attributeModifier(new NativeControl(this.palette.liquid))
-              .selectedColor(this.palette.accent).trackColor(this.palette.bgInput)
+              .selectedColor(this.palette.accent).trackColor(dialogOption(this.palette.isDark))
               .onChange((value: number) => { this.changeCropWidth(value); })
             Row() {
               Text(this.strings.extra['bgCropH']).fontSize(this.sz(12.5)).fontColor(this.palette.textSecondary)
@@ -2345,13 +2512,13 @@ export struct SettingsView {
             }.width('100%')
             Slider({ value: Math.round(this.bgCropHeight * 100), min: CROP_MIN_SIZE * 100, max: 100, step: 1 })
               .attributeModifier(new NativeControl(this.palette.liquid))
-              .selectedColor(this.palette.accent).trackColor(this.palette.bgInput)
+              .selectedColor(this.palette.accent).trackColor(dialogOption(this.palette.isDark))
               .onChange((value: number) => { this.changeCropHeight(value); })
           }.width('100%')
 
           Row({ space: 10 }) {
             Button(this.strings.cancel, { type: ButtonType.Capsule }).layoutWeight(1).height(44)
-              .fontSize(this.sz(14)).fontColor(this.palette.textPrimary).backgroundColor(this.palette.bgInput)
+              .fontSize(this.sz(14)).fontColor(this.palette.textPrimary).backgroundColor(dialogOption(this.palette.isDark))
               .enabled(!this.bgCropBusy)
               .onClick(() => { this.showBgCrop = false; this.bgCropUri = ''; })
             Button(this.bgCropBusy ? '…' : this.strings.extra['bgCropConfirm'], { type: ButtonType.Capsule })
@@ -2651,8 +2818,13 @@ export struct SettingsView {
     .transition(this.settingsTransition(28))
   }
 
-  private openAddAppModal(): void {
-    this.newBundleInput = '';
+  private openAddAppModal(pkg: string = ''): void {
+    this.iconRequest++;
+    this.editingPackage = pkg;
+    this.newBundleInput = pkg;
+    const record = this.netSettings.customAppRecords.find((r: CustomAppRecord) => r.bundleName === pkg);
+    this.packageAlias = record?.name ?? '';
+    this.packageIcon = record?.iconData ?? '';
     this.onStoreQueryChange('');
     this.storeSearchResults = [];
     this.storeSearchMessage = '';
@@ -2661,6 +2833,8 @@ export struct SettingsView {
 
   private closeAddAppModal(): void {
     this.showAddAppModal = false;
+    this.editingPackage = '';
+    this.iconRequest++;
     this.newBundleInput = '';
     this.onStoreQueryChange('');
     this.clearHover();
@@ -2673,24 +2847,44 @@ export struct SettingsView {
   }
 
   private hasStoreRows(): boolean {
-    return !this.storeSearching && this.storeSearchResults.length > 0;
+    return !this.editingPackage && !this.storeSearching && this.storeSearchResults.length > 0;
   }
 
   @Builder
   buildBundleEntry() {
+    if (this.addSpace >= 335 || !this.hasStoreRows()) {
+      Row({ space: 8 }) {
+        if (this.packageIcon) {
+          Image('data:image/png;base64,' + this.packageIcon)
+            .width(38).height(38).borderRadius(10).clip(true)
+            .accessibilityText(this.strings.extra['iconChoice'])
+            .onClick(() => { this.pickPackageIcon(); })
+          Text('✕').fontSize(14).padding(6).fontColor(this.palette.textSecondary)
+            .onClick(() => { this.iconRequest++; this.packageIcon = ''; })
+        } else {
+          Button(this.strings.extra['iconChoice'], { type: ButtonType.Normal })
+            .height(38).borderRadius(12).constraintSize({ maxWidth: '36%' })
+            .labelStyle({ maxLines: 2, minFontSize: 10, maxFontSize: this.sz(13) })
+            .backgroundColor(this.palette.bgChipActive).fontColor(this.palette.accent)
+            .onClick(() => { this.pickPackageIcon(); })
+        }
+        SearchField({
+          palette: this.palette, hint: this.strings.extra['appAlias'], search: false,
+          fieldHeight: this.addCompact() ? 36 : 44, textSize: this.sz(14), value: this.packageAlias,
+          onEdit: (value: string) => { this.packageAlias = value.slice(0, 100); }
+        }).layoutWeight(1)
+      }.width('100%')
+    }
     Row({ space: 8 }) {
       SearchField({
         palette: this.palette, hint: this.strings.addBundlePlaceholder, search: false, fieldHeight: this.addCompact() ? 36 : 44,
         value: this.newBundleInput, textSize: this.sz(14),
         onEdit: (value: string) => { this.newBundleInput = value; },
         onCommit: () => {
-          if (this.addCustomBundle(this.newBundleInput)) {
-            this.showAddAppModal = false;
-            this.appCategory = 'selected';
-          }
+          this.addCustomBundle(this.newBundleInput);
         }
       }).layoutWeight(1)
-      Button(this.strings.addText)
+      Button(this.editingPackage ? this.strings.save : this.strings.addText)
         .height(this.addCompact() ? 36 : 44)
         .fontSize(this.sz(13.5))
         .fontColor('#FFFFFF')
@@ -2704,11 +2898,7 @@ export struct SettingsView {
           this.handleTouch('modal_app_add', ev);
         })
         .onClick(() => {
-          if (this.addCustomBundle(this.newBundleInput)) {
-            this.clearHover();
-            this.showAddAppModal = false;
-            this.appCategory = 'selected';
-          }
+          this.addCustomBundle(this.newBundleInput);
         })
     }
     .width('100%')
@@ -2823,72 +3013,74 @@ export struct SettingsView {
 
       Column({ space: this.addCompact() ? 6 : 12 }) {
         Row({ space: 8 }) {
-          if (this.addSpace < 260) {
+          if (!this.editingPackage && this.addSpace < 260) {
             Column() { this.buildStoreEntry() }.layoutWeight(1)
           } else {
-            Text(this.strings.extra['addApp'])
+            Text(this.editingPackage ? this.strings.editProfile : this.strings.extra['addApp'])
               .fontSize(this.sz(18)).fontWeight(600).fontColor(this.palette.textPrimary)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           }
           SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([this.palette.textSecondary])
-            .padding(9).borderRadius(16).backgroundColor(this.palette.bgInput)
+            .padding(9).borderRadius(16).backgroundColor(dialogOption(this.palette.isDark))
             .onClick(() => { this.closeAddAppModal(); })
         }.width('100%')
 
         if (this.addSpace >= 260 || !this.hasStoreRows()) {
           this.buildBundleEntry()
         }
-        if (!this.addCompact()) {
-          Divider().color(this.palette.divider).strokeWidth(0.5)
-          Column({ space: 4 }) {
-            Text(this.strings.extra['storeSearchTitle'])
-              .fontSize(this.sz(15)).fontWeight(600).fontColor(this.palette.textPrimary)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.strings.extra['storeSearchHint'])
-              .fontSize(this.sz(12)).lineHeight(this.sz(17)).fontColor(this.palette.textSecondary)
-              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }
-        if (this.addSpace >= 260) {
-          this.buildStoreEntry()
-        }
-        if (this.storeSearching) {
-          Row({ space: 8 }) {
-            LoadingProgress()
-              .width(18)
-              .height(18)
-              .color(this.palette.accent)
-            Text(this.strings.extra['storeSearching'])
-              .fontSize(this.sz(12.5))
-              .fontColor(this.palette.textSecondary)
+        if (!this.editingPackage) {
+          if (!this.addCompact()) {
+            Divider().color(this.palette.divider).strokeWidth(0.5)
+            Column({ space: 4 }) {
+              Text(this.strings.extra['storeSearchTitle'])
+                .fontSize(this.sz(15)).fontWeight(600).fontColor(this.palette.textPrimary)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.strings.extra['storeSearchHint'])
+                .fontSize(this.sz(12)).lineHeight(this.sz(17)).fontColor(this.palette.textSecondary)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.width('100%').alignItems(HorizontalAlign.Start)
           }
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-          .padding({ top: 4, bottom: 6 })
-        } else if (this.storeSearchMessage.length > 0) {
-          Text(this.storeSearchMessage)
+          if (this.addSpace >= 260) {
+            this.buildStoreEntry()
+          }
+          if (this.storeSearching) {
+            Row({ space: 8 }) {
+              LoadingProgress()
+                .width(18)
+                .height(18)
+                .color(this.palette.accent)
+              Text(this.strings.extra['storeSearching'])
+                .fontSize(this.sz(12.5))
+                .fontColor(this.palette.textSecondary)
+            }
             .width('100%')
-            .fontSize(this.sz(12.5))
-            .fontColor(this.palette.textMuted)
-            .textAlign(TextAlign.Center)
+            .justifyContent(FlexAlign.Center)
             .padding({ top: 4, bottom: 6 })
-        }
-        if (this.hasStoreRows()) {
-          List() {
-            ForEach(this.storeSearchResults, (item: StoreSearchItem) => {
-              ListItem() { this.buildStoreRow(item) }
-            }, (item: StoreSearchItem) => item.bundleName)
+          } else if (this.storeSearchMessage.length > 0) {
+            Text(this.storeSearchMessage)
+              .width('100%')
+              .fontSize(this.sz(12.5))
+              .fontColor(this.palette.textMuted)
+              .textAlign(TextAlign.Center)
+              .padding({ top: 4, bottom: 6 })
           }
-          .width('100%').layoutWeight(1)
-          .divider({ strokeWidth: 0.5, color: this.palette.divider, startMargin: 60, endMargin: 12 })
-          .backgroundColor(this.palette.bgInput)
-          .borderRadius(18).clip(true)
-          .scrollBar(BarState.Auto)
+          if (this.hasStoreRows()) {
+            List() {
+              ForEach(this.storeSearchResults, (item: StoreSearchItem) => {
+                ListItem() { this.buildStoreRow(item) }
+              }, (item: StoreSearchItem) => item.bundleName)
+            }
+            .width('100%').layoutWeight(1)
+            .divider({ strokeWidth: 0.5, color: this.palette.divider, startMargin: 60, endMargin: 12 })
+            .backgroundColor(dialogOption(this.palette.isDark))
+            .borderRadius(18).clip(true)
+            .scrollBar(BarState.Auto)
+          }
         }
       }
       .width('92%')
       .height(this.hasStoreRows() ? Math.min(this.addSpace * 0.94,
-        (this.addCompact() ? 180 : 320) + Math.min(5, this.storeSearchResults.length) * 74 * Math.max(1, this.fontScale)) : 'auto')
+        (this.addCompact() ? 228 : 358) + Math.min(5, this.storeSearchResults.length) * 74 * Math.max(1, this.fontScale)) : 'auto')
       .constraintSize({ maxWidth: 560, maxHeight: '94%' })
       .padding(this.addCompact() ? 12 : 20)
       .attributeModifier(new GlassSurface(this.palette, 'dialog'))
@@ -2987,7 +3179,7 @@ export struct SettingsView {
               .height(36)
 
               Column({ space: 2 }) {
-                Text(this.customAppLabel(pkg))
+                Text(this.customAppLabel(pkg)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .fontSize(this.sz(14))
                   .fontWeight(600)
                   .fontColor(this.palette.textPrimary)
@@ -3004,6 +3196,12 @@ export struct SettingsView {
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
+              if (!this.isStoreBundle(pkg)) {
+                Text('✎').fontSize(19).fontColor(this.palette.accent)
+                  .width(32).height(36).textAlign(TextAlign.Center)
+                  .accessibilityText(this.strings.editProfile)
+                  .onClick(() => { this.openAddAppModal(pkg); })
+              }
               Text('✕')
                 .width(28)
                 .height(28)
@@ -3040,6 +3238,7 @@ export struct SettingsView {
                   color: this.isBundleSelected(pkg) ? this.palette.accent : this.palette.border
                 })
                 .borderRadius(8)
+                .onClick(() => { this.toggleBundleSelection(pkg); })
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -3055,9 +3254,10 @@ export struct SettingsView {
             })
             .onClick(() => {
               this.clearHover();
-              this.toggleBundleSelection(pkg);
+              if (this.isStoreBundle(pkg)) { this.toggleBundleSelection(pkg); }
+              else { this.openAddAppModal(pkg); }
             })
-          }, (pkg: string) => `${pkg}_${this.isBundleSelected(pkg)}`)
+          }, (pkg: string) => `${pkg}_${this.isBundleSelected(pkg)}_${this.iconRevision}`)
         }
         .width('100%')
         .backgroundColor(this.palette.bgCard)
@@ -3826,63 +4026,6 @@ export struct SettingsView {
       .clip(true)
       .attributeModifier(new GlassSurface(this.palette))
 
-      Text(this.strings.geoFilesTitle)
-        .fontSize(this.sz(12.5))
-        .fontColor(this.palette.textMuted)
-        .alignSelf(ItemAlign.Start)
-        .padding({ left: 8 })
-
-      Column() {
-        ForEach(this.geoStatuses, (st: GeoFileStatus, idx: number) => {
-          if (idx > 0) {
-            Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 16, right: 16 })
-          }
-          Row({ space: 12 }) {
-            Column({ space: 3 }) {
-              Text(st.label)
-                .fontSize(this.sz(15))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.textPrimary)
-              Text(st.exists ? `${st.fileName} · ${formatBytes(st.sizeBytes)}` : st.fileName)
-                .fontSize(this.sz(12))
-                .fontColor(st.exists ? this.palette.success : this.palette.danger)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            Button(this.strings.importGeoFile)
-              .constraintSize({ maxWidth: '44%', minHeight: 36 })
-              .labelStyle({ maxLines: 2, minFontSize: 10, maxFontSize: this.sz(12.5) })
-              .fontSize(this.sz(12.5))
-              .fontColor(this.palette.accent)
-              .backgroundColor(
-                this.resolveBg(
-                  `meta_geo_${st.fileName}`,
-                  this.palette.bgChipActive,
-                  this.palette.bgChipActiveHover,
-                  this.palette.bgPressed
-                )
-              )
-              .borderRadius(10)
-              .borderRadius(15).hoverEffect(HoverEffect.None)
-              .onHover((isHover: boolean) => {
-                this.handleHover(`meta_geo_${st.fileName}`, isHover);
-              })
-              .onTouch((ev: TouchEvent) => {
-                this.handleTouch(`meta_geo_${st.fileName}`, ev);
-              })
-              .onClick(() => {
-                this.onImportGeoFile(st.fileName);
-              })
-          }
-          .width('100%')
-          .padding({ left: 16, right: 14, top: 12, bottom: 12 })
-        }, (st: GeoFileStatus) => `meta_${st.fileName}_${st.sizeBytes}`)
-      }
-      .width('100%')
-      .borderRadius(24)
-      .attributeModifier(new GlassSurface(this.palette))
-
       Button(this.strings.resetMeta)
         .labelStyle({ maxLines: 2, minFontSize: 10, maxFontSize: this.sz(14) })
         .width('100%')
@@ -3979,7 +4122,7 @@ export struct SettingsView {
     Column({ space: 14 }) {
       BackupPanel({ strings: this.strings, palette: this.palette, running: this.isRunning || this.isBusy,
         onRestoring: (active: boolean) => this.onRestoring(active),
-        onRestored: () => this.onRestored() })
+        onRestored: (withSettings: boolean) => this.onRestored(withSettings) })
       Column() {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
@@ -4077,6 +4220,10 @@ export struct SettingsView {
       .attributeModifier(new GlassSurface(this.palette))
 
       Column() {
+        this.buildNavRow('link_project', '🔗', this.strings.extra['projectLink'], PROJECT_URL, () => {
+          openExternalUrl(PROJECT_URL, this.getUIContext());
+        })
+        Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 58, right: 14 })
         this.buildNavRow('link_wiki', '📖', 'Mihomo · ' + this.strings.extra['wikiLink'], CLASH_WIKI_URL, () => {
           openExternalUrl(CLASH_WIKI_URL, this.getUIContext());
         })
@@ -4085,7 +4232,7 @@ export struct SettingsView {
           openExternalUrl(MIHOMO_GITHUB_URL, this.getUIContext());
         })
         Divider().color(this.palette.divider).strokeWidth(0.5).margin({ left: 58, right: 14 })
-        this.buildNavRow('link_cmfa', '📱', 'ClashMetaForAndroid (v2.11.38 GeoDB · GPL-3.0)', CMFA_GITHUB_URL, () => {
+        this.buildNavRow('link_cmfa', '📱', 'ClashMetaForAndroid (GeoDB · GPL-3.0)', CMFA_GITHUB_URL, () => {
           openExternalUrl(CMFA_GITHUB_URL, this.getUIContext());
         })
       }
@@ -4121,6 +4268,18 @@ export struct SettingsView {
         this.clearHover();
         this.onViewAgreement();
       })
+
+      Column() {
+        this.buildNavRow('feedback', '', this.strings.extra['feedback'],
+          'xyxkgjx@foxmail.com', () => {
+            copyToClipboard('xyxkgjx@foxmail.com', this.getUIContext(),
+              this.strings.extra['copied']);
+          })
+      }
+      .width('100%')
+      .borderRadius(18)
+      .clip(true)
+      .attributeModifier(new GlassSurface(this.palette))
     }
     .transition(this.settingsTransition(28))
   }
@@ -4154,7 +4313,7 @@ export struct SettingsView {
               .type(this.editDialogNumeric ? InputType.Number : InputType.Normal)
               .fontSize(this.sz(16))
               .fontColor(this.palette.textPrimary)
-              .backgroundColor(this.palette.bgInput)
+              .attributeModifier(new DialogField(this.palette.isDark))
               .borderRadius(24)
               .padding({ left: 18, right: 16 })
               .onChange((v: string) => {
@@ -4166,7 +4325,7 @@ export struct SettingsView {
                 .layoutWeight(1)
                 .height(44)
                 .fontColor(this.palette.accent)
-                .backgroundColor(this.resolveBg('edit_cancel', this.palette.bgInput, this.palette.bgHover, this.palette.bgPressed))
+                .backgroundColor(this.resolveBg('edit_cancel', dialogOption(this.palette.isDark), this.palette.bgHover, this.palette.bgPressed))
                 .borderRadius(22).hoverEffect(HoverEffect.None)
                 .onHover((isHover: boolean) => {
                   this.handleHover('edit_cancel', isHover);
@@ -4228,7 +4387,7 @@ export struct SettingsView {
         Row({ space: 12 }) {
           Button(this.strings.extra['dnsKeepOff']).layoutWeight(1).height(48)
             .labelStyle({ maxLines: 2, minFontSize: 10, maxFontSize: this.sz(14) })
-            .fontColor(this.palette.accent).backgroundColor(this.palette.bgInput).borderRadius(22)
+            .fontColor(this.palette.accent).backgroundColor(dialogOption(this.palette.isDark)).borderRadius(22)
             .onClick(() => { this.cancelDnsConfirm(); })
           Button(this.strings.extra['dnsEnableAnyway']).layoutWeight(1).height(48)
             .labelStyle({ maxLines: 2, minFontSize: 10, maxFontSize: this.sz(14) })
@@ -4276,7 +4435,7 @@ export struct SettingsView {
                 .height(44)
                 .fontColor(this.palette.accent)
                 .backgroundColor(
-                  this.resolveBg('reset_ov_cancel', this.palette.bgInput, this.palette.bgHover, this.palette.bgPressed)
+                  this.resolveBg('reset_ov_cancel', dialogOption(this.palette.isDark), this.palette.bgHover, this.palette.bgPressed)
                 )
                 .borderRadius(22).hoverEffect(HoverEffect.None)
                 .onHover((isHover: boolean) => {
@@ -4357,7 +4516,7 @@ export struct SettingsView {
                 .height(44)
                 .fontColor(this.palette.accent)
                 .backgroundColor(
-                  this.resolveBg('reset_meta_cancel', this.palette.bgInput, this.palette.bgHover, this.palette.bgPressed)
+                  this.resolveBg('reset_meta_cancel', dialogOption(this.palette.isDark), this.palette.bgHover, this.palette.bgPressed)
                 )
                 .borderRadius(22).hoverEffect(HoverEffect.None)
                 .onHover((isHover: boolean) => {
@@ -4431,21 +4590,24 @@ export struct SettingsView {
       Column() {
         Row({ space: 8 }) {
           if (this.subPage.length > 0) {
-            SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(19).fontColor([this.palette.textPrimary])
-              .padding(10)
-              .borderRadius(22)
-              .attributeModifier(new GlassSurface(this.palette, 'control', this.palette.bgCard))
-              .hoverEffect(HoverEffect.None)
-              .onHover((isHover: boolean) => {
-                this.handleHover('nav_back', isHover);
-              })
-              .onTouch((ev: TouchEvent) => {
-                this.handleTouch('nav_back', ev);
-              })
-              .onClick(() => {
-                this.clearHover();
-                this.goBack();
-              })
+            Button({ type: ButtonType.Circle, stateEffect: true }) {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(24)
+                .fontWeight(FontWeight.Regular)
+                .fontColor([this.palette.textPrimary])
+                .translate({ x: -0.5 })
+            }
+            .width(40).height(40).padding(0)
+            .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+            .backgroundColor(this.palette.bgCard)
+            .backdropBlur(this.palette.liquid ? 24 : 0)
+            .borderRadius(20)
+            .shadow({ radius: 16, offsetY: 5, color: this.palette.isDark ? '#40000000' : '#1A263347' })
+            .hoverEffect(HoverEffect.Auto)
+            .onClick(() => {
+              this.clearHover();
+              this.goBack();
+            })
           }
           Text(this.getHeaderTitle())
             .fontSize(this.sz(this.subPage.length > 0 ? 20 : 26)).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -4497,6 +4659,8 @@ export struct SettingsView {
               this.buildGeoSubPage()
             } else if (this.subPage === 'help') {
               this.buildHelpSubPage()
+            } else if (this.subPage === 'alerts') {
+              this.buildAlertsSubPage()
             } else if (this.subPage === 'notice') {
               this.buildNoticeSubPage()
             }

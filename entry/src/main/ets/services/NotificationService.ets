@@ -95,7 +95,7 @@ export class NotificationService {
         if (id !== undefined) {
           if (id === keepId) {
             keepAlive = true;
-          } else {
+          } else if (id === VPN_NOTIFICATION_ID || id === VPN_NOTIFICATION_ID + 1) {
             await this.cancel(id);
           }
         }
@@ -118,13 +118,11 @@ export class NotificationService {
     }
   }
 
-  async cancelAll(): Promise<void> {
-    try {
-      await notificationManager.cancelAll();
-    } catch (err) {
-      await this.cancel(VPN_NOTIFICATION_ID);
-      await this.cancel(VPN_NOTIFICATION_ID + 1);
-    }
+  // A separate system notification owns the continuous task. Dismissing
+  // it would also cancel background recovery.
+  async clearVpnNotices(): Promise<void> {
+    await this.cancel(VPN_NOTIFICATION_ID);
+    await this.cancel(VPN_NOTIFICATION_ID + 1);
   }
 }
 

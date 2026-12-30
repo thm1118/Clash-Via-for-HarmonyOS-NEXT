@@ -89,7 +89,8 @@
         "launchType": "singleton",
         "exported": true,
         "backgroundModes": [
-          "dataTransfer"
+          "dataTransfer",
+          "taskKeeping"
         ],
         "skills": [
           {

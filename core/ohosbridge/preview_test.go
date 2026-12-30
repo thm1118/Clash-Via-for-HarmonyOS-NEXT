@@ -15,6 +15,15 @@ import (
 	"time"
 )
 
+func TestReleasePreviewGeoCaches(t *testing.T) {
+	previewMu.Lock()
+	previewParsed = true
+	previewMu.Unlock()
+	if !releasePreviewGeoCaches() || releasePreviewGeoCaches() {
+		t.Fatal("a completed preview should release its caches once")
+	}
+}
+
 func TestPreview(t *testing.T) {
 	home := t.TempDir()
 	C.SetHomeDir(home)

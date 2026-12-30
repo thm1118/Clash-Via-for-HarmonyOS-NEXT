@@ -5,8 +5,8 @@ import { APP_VERSION_NAME } from '../model/Types';
 const GITHUB_OWNER = 'xyxkgjx';
 const GITHUB_WEB_BASE_URL = 'https://github.com';
 export const GITHUB_REPOSITORY_CANDIDATES: string[] = [
-  'xyxkgjx/Clash-NEXT-for-HarmonyOS-NEXT',
-  'xyxkgjx/Clash-Via-for-HarmonyOS-NEXT'
+  'xyxkgjx/Clash-Via-for-HarmonyOS-NEXT',
+  'xyxkgjx/Clash-NEXT-for-HarmonyOS-NEXT'
 ];
 export const GITHUB_LATEST_RELEASE_API = buildGitHubLatestReleaseApi(GITHUB_REPOSITORY_CANDIDATES[0]);
 export const GITHUB_RELEASES_PAGE_URL = buildGitHubReleasesPage(GITHUB_REPOSITORY_CANDIDATES[0]);

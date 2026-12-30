@@ -1,10 +1,13 @@
+import { ALERT_GROUPS, collectAlerts } from '../services/ProfileAlerts';
+import clashNative from 'libclash_napi.so';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
-import { GlassSurface, GlassMenu, MenuAnchor, settle, layerTransition } from './Glass';
+import { styleAlert, DialogField, dialogOption, GlassSurface, GlassMenu, MenuAnchor, settle, layerTransition } from './Glass';
 ﻿import {
   AppLocaleStrings,
   formatBytes,
   formatExpireDate,
   formatRelativeTime,
+  OverrideSettings,
   ProfileItem,
   ThemePalette,
   ZH_STRINGS
@@ -18,6 +21,7 @@ export struct ProfilesView {
   @Consume dockHidden: boolean;
 
   aboutToDisappear(): void {
+    this.scanId++;
     if (this.dialogOwner === 'profiles') { this.dialogOwner = ''; }
     this.dockHidden = false;
   }
@@ -30,9 +34,7 @@ export struct ProfilesView {
   @Consume @Watch('onDialogBack') dialogBack: number;
 
   private syncDialog(): void {
-    if (this.showCreateModal ||
-      this.editingMetaProfile !== null ||
-      this.deleteTargetId.length > 0) {
+    if (this.showCreateModal || this.editingMetaProfile !== null) {
       this.dialogOwner = 'profiles';
     } else if (this.dialogOwner === 'profiles') {
       this.dialogOwner = '';
@@ -47,12 +49,111 @@ export struct ProfilesView {
     if (this.isImporting) { return; }
     this.showCreateModal = false;
     this.editingMetaProfile = null;
-    this.deleteTargetId = '';
     this.clearHover();
   }
 
   @Consume sharedMenu: MenuAnchor;
-  @Prop profiles: ProfileItem[] = [];
+  @Prop @Watch('inspectProfiles') profiles: ProfileItem[] = [];
+  @Prop @Watch('inspectProfiles') alertsEnabled: boolean = true;
+  @Prop @Watch('inspectProfiles') visible: boolean = false;
+  @Prop @Watch('inspectProfiles') profileOverrides: OverrideSettings = new OverrideSettings();
+  @Prop mutedAlerts: string[] = [];
+  @Prop runtimeAlerts: string[] = [];
+  @State private hints: Map<string, string> = new Map<string, string>();
+  @State private alertTime: number = 0;
+  private scanId: number = 0;
+
+  aboutToAppear(): void {
+    this.inspectProfiles();
+  }
+
+  private hintKey(p: ProfileItem): string {
+    const ov = this.profileOverrides;
+    return [p.id, String(p.updatedAt), String(p.presetDns), ov.dnsEnable, ov.dnsIpv6, ov.dnsProxyNameserver].join('/');
+  }
+
+  private async inspectProfiles(): Promise<void> {
+    const epoch = ++this.scanId;
+    if (!this.visible || !this.alertsEnabled) { return; }
+    this.alertTime = Date.now();
+    const current = this.profiles.slice();
+    const results = new Map<string, string>();
+    for (const p of current) {
+      const key = this.hintKey(p);
+      let codes = this.hints.get(key);
+      if (codes === undefined) {
+        try {
+          const ov = this.profileOverrides;
+          const overrideJson = JSON.stringify({ oneClickDns: p.presetDns, dnsEnable: ov.dnsEnable,
+            dnsIpv6: ov.dnsIpv6, dnsProxyNameserver: ov.dnsProxyNameserver });
+          codes = await clashNative.previewAsync(JSON.stringify({ configPath: p.filePath, inspectHints: true, overrideJson: overrideJson }));
+        } catch (err) {
+          codes = '';
+        }
+        if (epoch !== this.scanId) { return; }
+      }
+      results.set(key, codes || '');
+    }
+    if (epoch === this.scanId) { this.hints = results; }
+  }
+
+  private alertCodes(p: ProfileItem): string[] {
+    if (!this.alertsEnabled) { return []; }
+    return collectAlerts(p, this.hints.get(this.hintKey(p)) ?? '', this.runtimeAlerts, this.mutedAlerts, this.alertTime);
+  }
+
+  private alertColor(p: ProfileItem, background: boolean): string {
+    const first = this.alertCodes(p)[0];
+    if (ALERT_GROUPS[0].codes.indexOf(first) >= 0) {
+      return background ? this.palette.bgDangerSoft : this.palette.danger;
+    }
+    if (ALERT_GROUPS[1].codes.indexOf(first) >= 0) {
+      return background ? (this.palette.isDark ? '#493420' : '#FFF1DB') : (this.palette.isDark ? '#FFCE81' : '#A9580C');
+    }
+    return background ? (this.palette.isDark ? '#192F51' : '#E4F0FF') : (this.palette.isDark ? '#92C3FF' : '#165DB6');
+  }
+
+  private warning(p: ProfileItem): string {
+    const codes = this.alertCodes(p);
+    const sections: string[] = [];
+    for (const group of ALERT_GROUPS) {
+      const messages = group.codes.filter((key: string) => codes.indexOf(key) >= 0)
+        .map((key: string) => '• ' + this.strings.extra[key]);
+      if (messages.length > 0) {
+        sections.push(this.strings.extra[group.title] + '\n' + messages.join('\n'));
+      }
+    }
+    return sections.join('\n\n');
+  }
+
+  private showWarning(p: ProfileItem): void {
+    const options: AlertDialogParamWithConfirm = {
+      title: p.name,
+      message: this.warning(p),
+      confirm: { value: this.strings.confirm, action: () => {} }
+    };
+    styleAlert(options, this.palette);
+    this.getUIContext().showAlertDialog(options);
+  }
+
+  private confirmDelete(p: ProfileItem): void {
+    const id = p.id;
+    const options: AlertDialogParamWithButtons = {
+      title: this.strings.deleteText,
+      message: p.name,
+      autoCancel: true,
+      primaryButton: { value: this.strings.cancel, defaultFocus: true, action: () => {} },
+      secondaryButton: {
+        value: this.strings.deleteText,
+        fontColor: this.palette.danger,
+        action: () => {
+          if (this.profiles.some((item: ProfileItem) => item.id === id)) { this.onDeleteProfile(id); }
+        }
+      }
+    };
+    styleAlert(options, this.palette);
+    this.getUIContext().showAlertDialog(options);
+  }
   @Prop updatingIds: string[] = [];
   @Prop isUpdatingAll: boolean = false;
   @State private contentWidth: number = 0;
@@ -97,7 +198,6 @@ export struct ProfilesView {
   @State private yamlCheckOk: boolean = true;
 
   @State private menuTarget: ProfileItem | null = null;
-  @State @Watch('syncDialog') private deleteTargetId: string = '';
   @State private isClipboardImporting: boolean = false;
   @State private pressedKey: string = '';
   @State private hoveredKey: string = '';
@@ -252,7 +352,7 @@ export struct ProfilesView {
     }, false)
     this.buildMenuItem($r('sys.symbol.trash'), this.strings.deleteText, () => {
       this.sharedMenu = new MenuAnchor();
-      this.deleteTargetId = p.id;
+      this.confirmDelete(p);
     }, true)
   }
 
@@ -304,6 +404,19 @@ export struct ProfilesView {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
+            if (this.alertCodes(p).length > 0) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.info_circle_fill'))
+                  .fontSize(17)
+                  .fontColor([this.alertColor(p, false)])
+              }
+                .width(28).height(28).borderRadius(14)
+                .backgroundColor(this.alertColor(p, true))
+                .responseRegion({ x: -5, y: -6, width: 38, height: 40 })
+                .accessibilityText(this.warning(p))
+                .onTouch((ev: TouchEvent) => { ev.stopPropagation(); })
+                .onClick(() => { this.showWarning(p); })
+            }
             Text(p.type === 'url' ? this.strings.urlTag : this.strings.localFileTag)
               .fontSize(this.sz(11))
               .fontColor(p.active ? this.palette.accent : this.palette.textSecondary)
@@ -510,7 +623,7 @@ export struct ProfilesView {
                   Text(m === 'url' ? this.strings.importFromUrl : (m === 'file' ? this.strings.importFromFile : this.strings.createManual))
                     .fontSize(this.sz(12.5))
                     .fontWeight(this.createMode === m ? 600 : FontWeight.Medium)
-                    .fontColor(this.createMode === m ? this.palette.textPrimary : this.palette.textMuted)
+                    .fontColor(this.createMode === m ? Color.White : this.palette.textSecondary)
                     .maxLines(1)
                 }
                 .layoutWeight(1)
@@ -520,9 +633,9 @@ export struct ProfilesView {
                 .backgroundColor(
                   this.resolveBg(
                     `create_mode_${m}`,
-                    this.createMode === m ? this.palette.bgCard : Color.Transparent,
-                    this.palette.bgHover,
-                    this.palette.bgPressed
+                    this.createMode === m ? '#0967D9' : Color.Transparent,
+                    this.createMode === m ? '#145CC5' : this.palette.bgHover,
+                    this.createMode === m ? '#124FAA' : this.palette.bgPressed
                   )
                 )
                 .hoverEffect(HoverEffect.None)
@@ -541,14 +654,14 @@ export struct ProfilesView {
             .width('100%')
             .padding(3)
             .borderRadius(11)
-            .backgroundColor(this.palette.bgInput)
+            .backgroundColor(dialogOption(this.palette.isDark))
 
             TextInput({ placeholder: this.strings.profileName, text: this.inputName })
               .height(44)
               .fontSize(this.sz(14))
               .fontColor(this.palette.textPrimary)
               .placeholderColor(this.palette.textMuted)
-              .backgroundColor(this.palette.bgInput)
+              .attributeModifier(new DialogField(this.palette.isDark))
               .borderRadius(22)
               .padding({ left: 12, right: 12 })
               .onChange((val: string) => {
@@ -561,7 +674,7 @@ export struct ProfilesView {
                 .fontSize(this.sz(14))
                 .fontColor(this.palette.textPrimary)
                 .placeholderColor(this.palette.textMuted)
-                .backgroundColor(this.palette.bgInput)
+                .attributeModifier(new DialogField(this.palette.isDark))
                 .borderRadius(22)
                 .padding({ left: 12, right: 12 })
                 .onChange((val: string) => {
@@ -578,7 +691,7 @@ export struct ProfilesView {
                   .type(InputType.Number)
                   .fontSize(this.sz(14))
                   .fontColor(this.palette.textPrimary)
-                  .backgroundColor(this.palette.bgInput)
+                  .attributeModifier(new DialogField(this.palette.isDark))
                   .borderRadius(18)
                   .padding({ left: 10, right: 10 })
                   .onChange((val: string) => {
@@ -597,7 +710,7 @@ export struct ProfilesView {
                   .fontSize(this.sz(13)).fontColor(this.palette.textSecondary)
                 Button(this.strings.extra['choose'])
                   .fontSize(this.sz(13)).fontColor(this.palette.accent).height(36)
-                  .backgroundColor(this.palette.bgChipActive).borderRadius(22)
+                  .backgroundColor(this.palette.accentSoft).borderRadius(22)
                   .enabled(!this.picking && !this.isImporting)
                   .onClick(() => { this.chooseFile(); })
               }.width('100%').padding({ left: 12 })
@@ -606,7 +719,7 @@ export struct ProfilesView {
                 .height(170)
                 .fontSize(this.sz(12.5))
                 .fontColor(this.palette.textPrimary)
-                .backgroundColor(this.palette.bgInput)
+                .attributeModifier(new DialogField(this.palette.isDark))
                 .borderRadius(22)
                 .padding(10)
                 .onChange((val: string) => {
@@ -627,7 +740,7 @@ export struct ProfilesView {
                 .height(44)
                 .fontSize(this.sz(14.5))
                 .fontColor(this.palette.textSecondary)
-                .backgroundColor(this.resolveBg('create_cancel', this.palette.bgInput, this.palette.bgHover, this.palette.bgPressed))
+                .backgroundColor(this.resolveBg('create_cancel', dialogOption(this.palette.isDark), this.palette.bgHover, this.palette.bgPressed))
                 .borderRadius(22)
                 .enabled(!this.isImporting)
                 .hoverEffect(HoverEffect.None)
@@ -771,7 +884,7 @@ export struct ProfilesView {
               .height(44)
               .fontSize(this.sz(14))
               .fontColor(this.palette.textPrimary)
-              .backgroundColor(this.palette.bgInput)
+              .attributeModifier(new DialogField(this.palette.isDark))
               .borderRadius(22)
               .padding({ left: 12, right: 12 })
               .onChange((val: string) => {
@@ -783,7 +896,7 @@ export struct ProfilesView {
                 .height(44)
                 .fontSize(this.sz(14))
                 .fontColor(this.palette.textPrimary)
-                .backgroundColor(this.palette.bgInput)
+                .attributeModifier(new DialogField(this.palette.isDark))
                 .borderRadius(22)
                 .padding({ left: 12, right: 12 })
                 .onChange((val: string) => {
@@ -800,7 +913,7 @@ export struct ProfilesView {
                   .type(InputType.Number)
                   .fontSize(this.sz(14))
                   .fontColor(this.palette.textPrimary)
-                  .backgroundColor(this.palette.bgInput)
+                  .attributeModifier(new DialogField(this.palette.isDark))
                   .borderRadius(18)
                   .padding({ left: 10, right: 10 })
                   .onChange((val: string) => {
@@ -819,7 +932,7 @@ export struct ProfilesView {
                 .layoutWeight(1)
                 .height(44)
                 .fontColor(this.palette.accent)
-                .backgroundColor(this.resolveBg('edit_cancel', this.palette.bgInput, this.palette.bgHover, this.palette.bgPressed))
+                .backgroundColor(this.resolveBg('edit_cancel', dialogOption(this.palette.isDark), this.palette.bgHover, this.palette.bgPressed))
                 .borderRadius(22)
                 .hoverEffect(HoverEffect.None)
                 .onHover((isHover: boolean) => {
@@ -991,92 +1104,11 @@ export struct ProfilesView {
   }
 
   @Builder
-  buildDeleteConfirmModal() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(Color.Transparent)
-        .onClick(() => {
-          this.deleteTargetId = '';
-          this.clearHover();
-        })
-
-      Column() {
-        Scroll() {
-          Column({ space: 16 }) {
-            Text(this.strings.deleteText)
-              .fontSize(this.sz(19))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette.textPrimary)
-            Text(this.profiles.find((item: ProfileItem) => item.id === this.deleteTargetId)?.name ?? '')
-              .fontSize(this.sz(14))
-              .fontColor(this.palette.textSecondary)
-              .textAlign(TextAlign.Center).lineHeight(this.sz(22)).margin({ bottom: 6 })
-            Row({ space: 12 }) {
-              Button(this.strings.cancel)
-                .layoutWeight(1)
-                .height(44)
-                .fontColor(this.palette.accent)
-                .backgroundColor(this.resolveBg('del_cancel', this.palette.bgInput, this.palette.bgHover, this.palette.bgPressed))
-                .borderRadius(22)
-                .hoverEffect(HoverEffect.None)
-                .onHover((isHover: boolean) => {
-                  this.handleHover('del_cancel', isHover);
-                })
-                .onTouch((ev: TouchEvent) => {
-                  this.handleTouch('del_cancel', ev);
-                })
-                .onClick(() => {
-                  this.deleteTargetId = '';
-                  this.clearHover();
-                })
-              Button(this.strings.deleteText)
-                .layoutWeight(1)
-                .height(44)
-                .fontColor('#FFFFFF')
-                .backgroundColor(this.resolveBg('del_confirm', this.palette.danger, this.palette.bgDangerHover, this.palette.bgDangerPressed))
-                .borderRadius(22)
-                .hoverEffect(HoverEffect.None)
-                .onHover((isHover: boolean) => {
-                  this.handleHover('del_confirm', isHover);
-                })
-                .onTouch((ev: TouchEvent) => {
-                  this.handleTouch('del_confirm', ev);
-                })
-                .onClick(() => {
-                  const target = this.deleteTargetId;
-                  this.deleteTargetId = '';
-                  this.clearHover();
-                  this.onDeleteProfile(target);
-                })
-            }
-            .width('100%')
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .align(Alignment.Top)
-        .scrollBar(BarState.Auto)
-      }
-      .width('82%')
-      .constraintSize({ maxWidth: 340, maxHeight: '88%' })
-      .padding({ top: 24, left: 20, right: 20, bottom: 18 })
-      .attributeModifier(new GlassSurface(this.palette, 'dialog'))
-      .transition(layerTransition())
-    }
-    .width('100%')
-    .height('100%')
-  }
-
-  @Builder
   buildDialogs() {
     if (this.showCreateModal) {
       this.buildCreateModal()
     } else if (this.editingMetaProfile !== null) {
       this.buildEditMetaModal()
-    } else if (this.deleteTargetId.length > 0) {
-      this.buildDeleteConfirmModal()
     }
   }
 
@@ -1243,7 +1275,7 @@ export struct ProfilesView {
                 GridItem() {
                   this.buildProfileCard(p)
                 }
-              }, (p: ProfileItem) => `${p.id}_${p.active}_${p.updatedAt}_${p.upload}_${p.download}`)
+              }, (p: ProfileItem) => `${p.id}_${p.active}_${p.updatedAt}_${p.upload}_${p.download}_${p.expire}_${p.total}_${p.name}_${p.refreshFailures}_${p.presetDns}`)
             }
             .columnsTemplate(this.contentWidth >= 680 ? '1fr 1fr' : '1fr')
             .columnsGap(12)

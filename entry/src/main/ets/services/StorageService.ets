@@ -5,6 +5,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccessControlMode,
   AppPreferences,
+  subscriptionMuteList,
   BackgroundMode,
   CustomAppRecord,
   DEFAULT_BACKGROUND_DARK_COLOR,
@@ -50,10 +51,16 @@ interface SerializedPreferences {
   backgroundLightImage?: string;
   backgroundDarkImage?: string;
   liquidGlass?: boolean;
+  menuTransparency?: number;
+  menuDefaultV2?: boolean;
   transparency?: number;
   languageMode?: string;
   fontScale?: number;
   autoRestart?: boolean;
+  enhancedRecovery?: boolean;
+  profileAlerts?: boolean;
+  alertDefaultsV2?: boolean;
+  mutedAlerts?: string[];
   showTrafficInNotice?: boolean;
   powerSaving?: boolean;
   proxyColumns?: number;
@@ -61,6 +68,8 @@ interface SerializedPreferences {
   testUrl?: string;
   selectedMode?: string;
   railCollapsed?: boolean;
+  coreLogEnabled?: boolean;
+  processLogEnabled?: boolean;
   logsPaused?: boolean;
   noticeTitle?: string;
   receiveBeta?: boolean;
@@ -152,6 +161,7 @@ interface SerializedProfile {
   total?: number;
   expire?: number;
   choicesJson?: string;
+  refreshFailures?: number;
   presetDns?: boolean;
   active?: boolean;
 }
@@ -167,6 +177,29 @@ interface SerializedVpnState {
   mode?: string;
   error?: string;
   desiredRunning?: boolean;
+  vpnPid?: number;
+}
+
+export type DiagnosticSource = 'ui' | 'vpn' | 'os';
+
+export interface DiagnosticEntry {
+  time: number;
+  event: string;
+  pid: number;
+  saving?: boolean;
+  session?: number;
+  vpn?: boolean;
+  pssKb?: number;
+  rssKb?: number;
+  privateKb?: number;
+  availableKb?: number;
+  objectsKb?: number;
+  liveKb?: number;
+  freeKb?: number;
+  trims?: number;
+  taskCode?: number;
+  processState?: string;
+  reason?: string;
 }
 
 export interface TrafficLedger {
@@ -268,6 +301,71 @@ export class StorageService {
     }
   }
 
+  // Diagnostics are replaced atomically by multiple processes. Watch the
+  // parent directory, not the previous inode or the temporary files.
+  watchDiagnostics(onChange: () => void): () => void {
+    const movedTo = 0x80;
+    const deleted = 0x200;
+    let active = true;
+    const notify = (): void => { if (active) { onChange(); } };
+    try {
+      const watcher = fs.createWatcher(this.filesDir + '/config', movedTo | deleted, event => {
+        const name = event.fileName.substring(event.fileName.lastIndexOf('/') + 1);
+        if (name === 'diagnostic_ui.json' || name === 'diagnostic_vpn.json' || name === 'diagnostic_os.json') {
+          notify();
+        }
+      });
+      watcher.start();
+      return () => {
+        active = false;
+        try { watcher.stop(); } catch (err) {}
+      };
+    } catch (err) {
+      const timer = setInterval(notify, 1000);
+      return () => {
+        active = false;
+        clearInterval(timer);
+      };
+    }
+  }
+
+  // Keep the UI and VPN extension from racing on a shared read-modify-write file.
+  readDiagnostics(source: DiagnosticSource): DiagnosticEntry[] {
+    try {
+      const raw = this.readTextFile(this.filesDir + '/config/diagnostic_' + source + '.json');
+      if (!raw) { return []; }
+      const rows = JSON.parse(raw) as DiagnosticEntry[];
+      return rows.filter((r: DiagnosticEntry) => r && Number.isFinite(r.time) && typeof r.event === 'string');
+    } catch (err) { return []; }
+  }
+
+  // Each process updates this flag when it receives preferences. Keep recovery
+  // events independent of diagnostic storage, including when logging is off.
+  processLogEnabled: boolean = false;
+
+  appendDiagnostic(source: DiagnosticSource, entry: DiagnosticEntry): void {
+    if (!this.processLogEnabled) { return; }
+    try {
+      const rows = this.readDiagnostics(source);
+      if (rows.some((r: DiagnosticEntry) => r.time === entry.time && r.pid === entry.pid &&
+        r.event === entry.event)) { return; }
+      rows.push(entry);
+      rows.sort((a: DiagnosticEntry, b: DiagnosticEntry) => b.time - a.time);
+      // A long-running session must not evict all lifecycle events.
+      let samples = 0;
+      const recent = rows.filter((r: DiagnosticEntry) => r.event !== 'MEMORY_TREND' || ++samples <= 8);
+      this.replaceJson('diagnostic_' + source, recent.slice(0, 24));
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'Cannot store diagnostic event');
+    }
+  }
+
+  clearDiagnostics(): void {
+    for (const source of ['ui', 'vpn', 'os']) {
+      try { fs.unlinkSync(this.filesDir + '/config/diagnostic_' + source + '.json'); } catch (err) {}
+    }
+  }
+
   readReload(reply: boolean): ReloadRequest | null {
     const name = reply ? 'reload_reply' : 'reload';
     const raw = this.readTextFile(`${this.filesDir}/config/${name}.json`);
@@ -322,7 +420,7 @@ export class StorageService {
     try {
       const p = JSON.parse(raw) as SerializedPreferences;
       if (typeof p.colorfulBackground === 'boolean') { out.colorfulBackground = p.colorfulBackground; }
-      const legacyMode: BackgroundMode = p.colorfulBackground === false ? 'default' : 'gradient';
+      const legacyMode: BackgroundMode = p.colorfulBackground === true ? 'gradient' : 'default';
       out.backgroundLightMode = parseBackgroundMode(p.backgroundLightMode, legacyMode);
       out.backgroundDarkMode = parseBackgroundMode(p.backgroundDarkMode, legacyMode);
       out.backgroundLightColor = parseBackgroundColor(p.backgroundLightColor, DEFAULT_BACKGROUND_LIGHT_COLOR);
@@ -333,10 +431,15 @@ export class StorageService {
       out.backgroundLightImage = lightImage.startsWith(backgroundDir) && fs.accessSync(lightImage) ? lightImage : '';
       out.backgroundDarkImage = darkImage.startsWith(backgroundDir) && fs.accessSync(darkImage) ? darkImage : '';
       if (out.backgroundLightMode === 'image' && out.backgroundLightImage.length === 0) {
-        out.backgroundLightMode = 'gradient';
+        out.backgroundLightMode = 'default';
       }
       if (out.backgroundDarkMode === 'image' && out.backgroundDarkImage.length === 0) {
-        out.backgroundDarkMode = 'gradient';
+        out.backgroundDarkMode = 'default';
+      }
+      // Older beta builds persisted 20 even when the slider was never touched.
+      if (typeof p.menuTransparency === 'number' && Number.isFinite(p.menuTransparency) &&
+        (p.menuDefaultV2 || p.menuTransparency !== 20)) {
+        out.menuTransparency = Math.max(0, Math.min(100, Math.round(p.menuTransparency)));
       }
       if (typeof p.transparency === 'number' && Number.isFinite(p.transparency)) {
         out.transparency = Math.max(0, Math.min(100, Math.round(p.transparency)));
@@ -355,6 +458,9 @@ export class StorageService {
         out.autoRestart = p.autoRestart === true;
       }
       out.powerSaving = p.powerSaving !== false;
+      out.enhancedRecovery = p.enhancedRecovery !== false;
+      out.profileAlerts = p.profileAlerts !== false;
+      out.mutedAlerts = subscriptionMuteList(p.mutedAlerts, p.alertDefaultsV2 === true);
       if (p.showTrafficInNotice !== undefined) {
         out.showTrafficInNotice = p.showTrafficInNotice === true;
       }
@@ -375,6 +481,8 @@ export class StorageService {
       if (p.railCollapsed !== undefined) {
         out.railCollapsed = p.railCollapsed === true;
       }
+      out.coreLogEnabled = p.coreLogEnabled !== false;
+      out.processLogEnabled = p.processLogEnabled === true;
       if (p.logsPaused !== undefined) {
         out.logsPaused = p.logsPaused === true;
       }
@@ -402,10 +510,16 @@ export class StorageService {
       backgroundLightImage: pref.backgroundLightImage,
       backgroundDarkImage: pref.backgroundDarkImage,
       liquidGlass: pref.liquidGlass,
+      menuTransparency: pref.menuTransparency,
+      menuDefaultV2: true,
       transparency: pref.transparency,
       languageMode: pref.languageMode,
       fontScale: pref.fontScale,
       autoRestart: pref.autoRestart,
+      enhancedRecovery: pref.enhancedRecovery,
+      profileAlerts: pref.profileAlerts,
+      alertDefaultsV2: true,
+      mutedAlerts: pref.mutedAlerts,
       powerSaving: pref.powerSaving,
       showTrafficInNotice: pref.showTrafficInNotice,
       proxyColumns: pref.proxyColumns,
@@ -413,6 +527,8 @@ export class StorageService {
       testUrl: pref.testUrl,
       selectedMode: pref.selectedMode,
       railCollapsed: pref.railCollapsed,
+      coreLogEnabled: pref.coreLogEnabled,
+      processLogEnabled: pref.processLogEnabled,
       logsPaused: pref.logsPaused,
       noticeTitle: pref.noticeTitle,
       receiveBeta: pref.receiveBeta,
@@ -490,7 +606,9 @@ export class StorageService {
             iconUrl = '';
           }
           records.push({ bundleName: bundle, name: item.name.trim().slice(0, 100),
-            developer: item.developer.trim().slice(0, 100), iconUrl: iconUrl });
+            developer: item.developer.trim().slice(0, 100), iconUrl: iconUrl,
+            iconData: typeof item.iconData === 'string' && item.iconData.length <= 32768 &&
+              /^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(item.iconData) ? item.iconData : '' });
         }
         out.customAppRecords = records;
       }
@@ -696,6 +814,7 @@ export class StorageService {
           download: it.download ?? 0,
           total: it.total ?? 0,
           expire: it.expire ?? 0,
+          refreshFailures: it.refreshFailures === 1 || it.refreshFailures === 2 ? it.refreshFailures : 0,
           choicesJson: typeof it.choicesJson === 'string' ? it.choicesJson : '[]',
           // Migrate a legacy global preset only to the previously active profile.
           presetDns: typeof it.presetDns === 'boolean' ? it.presetDns :
@@ -772,6 +891,7 @@ export class StorageService {
         activeProfileName: p.activeProfileName ?? '',
         mode: modeVal,
         error: p.error ?? '',
+        vpnPid: p.vpnPid,
         desiredRunning: p.desiredRunning === true
       };
     } catch (e) {

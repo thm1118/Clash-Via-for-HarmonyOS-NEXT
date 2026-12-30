@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { AppLocaleStrings, ThemePalette } from '../model/Types';
-import { Archive, exportBackup, previewBackup, restoreBackup } from '../services/BackupService';
+import { Archive, exportBackup, hasBackupSettings, previewBackup, restoreBackup } from '../services/BackupService';
 import { GlassSurface } from './Glass';
 
 @Component
@@ -9,17 +9,21 @@ export struct BackupPanel {
   @Prop palette: ThemePalette;
   @Prop running: boolean;
   onRestoring: (active: boolean) => void = () => {};
-  onRestored: () => void = () => {};
+  onRestored: (withSettings: boolean) => void = () => {};
   @State private password: string = '';
   @State private repeat: string = '';
   @State private mode: string = '';
   @State private message: string = '';
   @State private summary: string = '';
   @State private busy: boolean = false;
+  @State private withSettings: boolean = false;
+  @State private canChooseScope: boolean = false;
   private preview: Archive | null = null;
 
   private reset(mode: string): void {
     this.mode = mode;
+    this.withSettings = mode === 'export';
+    this.canChooseScope = mode === 'export';
     this.password = '';
     this.repeat = '';
     this.summary = '';
@@ -38,11 +42,13 @@ export struct BackupPanel {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       if (this.mode === 'export') {
-        if (!await exportBackup(ctx, this.password)) { return; }
+        if (!await exportBackup(ctx, this.password, this.withSettings)) { return; }
       } else if (!this.preview) {
         const data = await previewBackup(ctx, this.password);
         if (!data || this.mode !== 'import') { return; }
         this.preview = data;
+        this.canChooseScope = hasBackupSettings(data) && data.profiles.length > 0;
+        this.withSettings = data.profiles.length === 0;
         this.password = '';
         this.summary = 'Clash Via  v' + data.version + '  ·  ' + new Date(data.created).toLocaleString() +
           '\n' + this.strings.navProfiles + '  ' + data.profiles.length + '  ·  ' +
@@ -51,8 +57,9 @@ export struct BackupPanel {
       } else {
         this.onRestoring(true);
         try {
-          await restoreBackup(ctx, this.preview);
-          this.onRestored();
+          const withSettings = this.withSettings;
+          await restoreBackup(ctx, this.preview, withSettings);
+          this.onRestored(withSettings);
         } finally {
           this.onRestoring(false);
         }
@@ -60,10 +67,31 @@ export struct BackupPanel {
       this.reset('');
       this.message = this.strings.extra['done'];
     } catch (err) {
-      this.message = this.strings.extra['failed'];
+      this.message = (err as Error).message === 'emptyProfiles' ?
+        this.strings.emptyProfilesTitle : this.strings.extra['failed'];
     } finally {
       this.busy = false;
     }
+  }
+
+  @Builder
+  scopeOption(full: boolean) {
+    Row({ space: 8 }) {
+      Radio({ value: full ? 'all' : 'profiles', group: 'backupScope' })
+        .checked(this.withSettings === full)
+        .radioStyle({ checkedBackgroundColor: this.palette.accent })
+        .width(20).height(20)
+        .onChange((checked: boolean) => {
+          if (checked && !this.busy) { this.withSettings = full; }
+        })
+      Text(this.strings.extra[full ? 'profilesWithSettings' : 'onlyProfiles'])
+        .fontSize(14).fontColor(this.palette.textPrimary).layoutWeight(1)
+    }
+    .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 8, right: 12, top: 4, bottom: 4 })
+    .borderRadius(14)
+    .backgroundColor(this.withSettings === full ? this.palette.accentSoft : this.palette.bgInput)
+    .enabled(!this.busy)
+    .onClick(() => { this.withSettings = full; })
   }
 
   build() {
@@ -82,9 +110,19 @@ export struct BackupPanel {
             .onClick(() => this.reset('import'))
         }.width('100%')
       } else {
-        if (this.summary.length > 0) {
+        if (this.mode === 'import' && this.summary.length > 0) {
           Text(this.summary).fontColor(this.palette.textPrimary).fontSize(14).lineHeight(22)
-        } else {
+        }
+        if (this.canChooseScope) {
+          Column({ space: 6 }) {
+            this.scopeOption(false)
+            this.scopeOption(true)
+          }.width('100%')
+        } else if (this.summary.length > 0) {
+          Text(this.strings.extra[this.withSettings ? 'profilesWithSettings' : 'onlyProfiles'])
+            .fontColor(this.palette.textPrimary).fontSize(14).fontWeight(500)
+        }
+        if (this.summary.length === 0) {
           TextInput({ text: this.password, placeholder: this.strings.extra['password'] })
             .type(InputType.Password).enableAutoFill(false).maxLength(128).enabled(!this.busy)
             .fontColor(this.palette.textPrimary).backgroundColor(this.palette.bgInput)
@@ -96,8 +134,12 @@ export struct BackupPanel {
               .onChange((value: string) => { this.repeat = value; })
           }
         }
-        if (this.mode === 'import') {
-          Text(this.strings.extra['replace']).fontSize(13).fontColor(this.palette.danger)
+        if (this.mode === 'import' && this.summary.length > 0) {
+          Text(this.strings.extra[this.withSettings ? 'replace' : 'replaceProfiles'])
+            .fontSize(13).fontColor(this.palette.danger)
+        }
+        if (this.mode === 'import' && this.running) {
+          Text(this.strings.extra['stopBeforeImport']).fontSize(13).fontColor(this.palette.danger)
         }
         Row({ space: 10 }) {
           Button(this.strings.cancel).layoutWeight(1).backgroundColor(this.palette.bgInput)

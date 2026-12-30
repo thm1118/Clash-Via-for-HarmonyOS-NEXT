@@ -5,6 +5,7 @@ export interface CustomAppRecord {
   name: string;
   developer: string;
   iconUrl?: string;
+  iconData?: string;
 }
 export type LanguageMode = string;
 
@@ -22,9 +23,10 @@ export type ProxySortMode = 'default' | 'title' | 'delay';
 export type LogLevelFilter = 'all' | 'info' | 'warning' | 'error' | 'debug';
 
 export const APP_BUNDLE_NAME: string = 'com.hmcm.clashmeta';
-export const APP_VERSION_NAME: string = '1.1.2-beta.1';
+export const APP_VERSION_NAME: string = '1.1.2-beta.2';
 export const MIHOMO_CORE_VERSION: string = 'mihomo v1.19.36 (d3dadabf)';
 export const DEFAULT_TRANSPARENCY: number = 40;
+export const DEFAULT_MENU_TRANSPARENCY: number = 40;
 export const DEFAULT_BACKGROUND_LIGHT_COLOR: string = '#E7EBF2';
 export const DEFAULT_BACKGROUND_DARK_COLOR: string = '#080C13';
 export const DEFAULT_CONTROLLER_PORT: number = 19090;
@@ -131,6 +133,7 @@ export interface ThemePalette {
   bgRail: string;
   bgFloating: string;
   bgMenu: string;
+  menuOpacity: number;
   bgCard: string;
   bgElevated: string;
   bgInput: string;
@@ -172,7 +175,8 @@ export interface ThemePalette {
 export const LIGHT_PALETTE: ThemePalette = {
   liquid: true,
   bgFloating: '#DCFFFFFF',
-  bgMenu: '#DAFFFFFF',
+  bgMenu: '#5CFFFFFF',
+  menuOpacity: 0.36,
   isDark: false,
   bgPage: '#F1F3F5',
   bgRail: '#70FFFFFF',
@@ -217,7 +221,8 @@ export const LIGHT_PALETTE: ThemePalette = {
 export const DARK_PALETTE: ThemePalette = {
   liquid: true,
   bgFloating: '#DC19263A',
-  bgMenu: '#DA171B22',
+  bgMenu: '#5C111821',
+  menuOpacity: 0.36,
   isDark: true,
   bgPage: '#101216',
   bgRail: '#78132034',
@@ -272,6 +277,7 @@ export interface ProfileItem {
   total: number;
   expire: number;
   choicesJson?: string;
+  refreshFailures?: number;
   presetDns: boolean;
   active: boolean;
 }
@@ -357,23 +363,39 @@ export interface RuntimeVpnState {
   mode: TunnelMode;
   error: string;
   desiredRunning?: boolean;
+  vpnPid?: number;
+}
+
+export function subscriptionMuteList(saved?: string[], migrated: boolean = false): string[] {
+  const keys = Array.isArray(saved) ? saved.filter((key: string) => typeof key === 'string') : [];
+  if (!migrated) {
+    for (const code of ['updateFailures', 'expirySoon', 'quotaLow', 'skipCert', 'boundNetwork']) {
+      if (keys.indexOf(code) < 0) { keys.push(code); }
+    }
+  }
+  return keys;
 }
 
 export class AppPreferences {
   themeMode: ThemeMode = 'system';
   // Retained only to migrate v1.1.0 and older preferences.
-  colorfulBackground: boolean = true;
-  backgroundLightMode: BackgroundMode = 'gradient';
-  backgroundDarkMode: BackgroundMode = 'gradient';
+  colorfulBackground: boolean = false;
+  backgroundLightMode: BackgroundMode = 'default';
+  backgroundDarkMode: BackgroundMode = 'default';
   backgroundLightColor: string = DEFAULT_BACKGROUND_LIGHT_COLOR;
   backgroundDarkColor: string = DEFAULT_BACKGROUND_DARK_COLOR;
   backgroundLightImage: string = '';
   backgroundDarkImage: string = '';
   liquidGlass: boolean = true;
+  menuTransparency: number = DEFAULT_MENU_TRANSPARENCY;
   transparency: number = DEFAULT_TRANSPARENCY;
   languageMode: LanguageMode = 'system';
   fontScale: number = 1.0;
   autoRestart: boolean = false;
+  enhancedRecovery: boolean = true;
+  profileAlerts: boolean = true;
+  alertDefaultsV2: boolean = true;
+  mutedAlerts: string[] = subscriptionMuteList();
   showTrafficInNotice: boolean = true;
   powerSaving: boolean = true;
   proxyColumns: number = 0; // 0 = Auto Clash Verge adaptive grid
@@ -381,6 +403,8 @@ export class AppPreferences {
   testUrl: string = DEFAULT_TEST_URL;
   selectedMode: TunnelMode = 'rule';
   railCollapsed: boolean = false;
+  coreLogEnabled: boolean = true;
+  processLogEnabled: boolean = false;
   logsPaused: boolean = false;
   noticeTitle: string = 'Clash Via 已连接';
   receiveBeta: boolean = false;
@@ -397,10 +421,14 @@ export class AppPreferences {
     c.backgroundLightImage = this.backgroundLightImage;
     c.backgroundDarkImage = this.backgroundDarkImage;
     c.liquidGlass = this.liquidGlass;
+    c.menuTransparency = this.menuTransparency;
     c.transparency = this.transparency;
     c.languageMode = this.languageMode;
     c.fontScale = this.fontScale;
     c.autoRestart = this.autoRestart;
+    c.enhancedRecovery = this.enhancedRecovery;
+    c.profileAlerts = this.profileAlerts;
+    c.mutedAlerts = this.mutedAlerts.slice();
     c.showTrafficInNotice = this.showTrafficInNotice;
     c.powerSaving = this.powerSaving;
     c.proxyColumns = this.proxyColumns;
@@ -408,6 +436,8 @@ export class AppPreferences {
     c.testUrl = this.testUrl;
     c.selectedMode = this.selectedMode;
     c.railCollapsed = this.railCollapsed;
+    c.coreLogEnabled = this.coreLogEnabled;
+    c.processLogEnabled = this.processLogEnabled;
     c.logsPaused = this.logsPaused;
     c.noticeTitle = this.noticeTitle;
     c.receiveBeta = this.receiveBeta;
@@ -443,7 +473,7 @@ export class NetworkSettings {
     c.customPackages = this.customPackages.slice();
     c.customAppRecords = this.customAppRecords.map((item: CustomAppRecord): CustomAppRecord => {
       return { bundleName: item.bundleName, name: item.name, developer: item.developer,
-        iconUrl: item.iconUrl ?? '' };
+        iconUrl: item.iconUrl ?? '', iconData: item.iconData ?? '' };
     });
     return c;
   }
@@ -916,7 +946,7 @@ export const ZH_STRINGS: AppLocaleStrings = {
   profileDeletedToast: '已删除配置',
   yamlValidToast: '配置语法校验通过',
   yamlInvalidToast: '语法错误：',
-  logsTabLogs: '实时日志',
+  logsTabLogs: '内核日志',
   logsTabConnections: '活动连接',
   searchLogsPlaceholder: '按关键词过滤...',
   pauseLogs: '暂停',
@@ -946,9 +976,9 @@ export const ZH_STRINGS: AppLocaleStrings = {
   fontSize: '字体缩放',
   fontStandard: '标准',
   autoRestart: '异常自动恢复',
-  autoRestartDesc: '允许服务在网络切换或异常中断后尝试恢复',
+  autoRestartDesc: '异常断开后，回到应用时会尝试重新连接',
   showTrafficNotice: '通知栏显示流量',
-  showTrafficNoticeDesc: '在后台长时任务状态栏展示连接提示',
+  showTrafficNoticeDesc: '在通知栏显示当前配置和实时网速',
   routeSystemTraffic: '自动路由系统流量',
   routeSystemTrafficDesc: '通过鸿蒙 VpnExtension 创建 TUN 接管系统流量',
   bypassPrivateNet: '绕过私有网络',
@@ -1010,7 +1040,7 @@ export const ZH_STRINGS: AppLocaleStrings = {
   coreVersionLabel: 'mihomo 内核版本',
   clientVersionLabel: '客户端版本',
   disclaimerTitle: '开源与免责声明',
-  disclaimerBody: 'Clash Via 基于 MetaCubeX/mihomo (v1.19.36, GPL-3.0) 与 sing-tun / gVisor (Apache-2.0) 构建，内置 ClashMetaForAndroid (v2.11.38) 同源 GeoDB，采用 HarmonyOS NEXT 原生 VpnExtensionAbility 与 ArkUI 界面实现，仅用于网络技术学习与合法合规使用。',
+  disclaimerBody: 'Clash Via 基于 MetaCubeX/mihomo (v1.19.36, GPL-3.0) 与 sing-tun / gVisor (Apache-2.0) 构建，内置 ClashMetaForAndroid 同源 GeoDB，采用 HarmonyOS NEXT 原生 VpnExtensionAbility 与 ArkUI 界面实现，仅用于网络技术学习与合法合规使用。',
   copiedToast: '已复制到剪贴板',
   justNow: '刚刚',
   minutesAgo: '分钟前',
@@ -1179,7 +1209,7 @@ export const EN_STRINGS: AppLocaleStrings = {
   profileDeletedToast: 'Profile deleted',
   yamlValidToast: 'YAML validation passed',
   yamlInvalidToast: 'Validation error: ',
-  logsTabLogs: 'Live Logs',
+  logsTabLogs: 'Core Logs',
   logsTabConnections: 'Connections',
   searchLogsPlaceholder: 'Filter by keyword...',
   pauseLogs: 'Pause',
@@ -1209,9 +1239,9 @@ export const EN_STRINGS: AppLocaleStrings = {
   fontSize: 'Font Scale',
   fontStandard: 'Standard',
   autoRestart: 'Auto Recovery',
-  autoRestartDesc: 'Allow automatic tunnel recovery on network switch',
+  autoRestartDesc: 'Try to reconnect when you return to the app after an unexpected disconnect.',
   showTrafficNotice: 'Background Traffic Notice',
-  showTrafficNoticeDesc: 'Maintain live status notification while VPN runs',
+  showTrafficNoticeDesc: 'Show the active profile and current speeds in the notification panel.',
   routeSystemTraffic: 'Route System Traffic',
   routeSystemTrafficDesc: 'Intercept system traffic via HarmonyOS VpnExtension',
   bypassPrivateNet: 'Bypass Private Network',
@@ -1273,7 +1303,7 @@ export const EN_STRINGS: AppLocaleStrings = {
   coreVersionLabel: 'mihomo Core',
   clientVersionLabel: 'Client Version',
   disclaimerTitle: 'Open Source & Disclaimer',
-  disclaimerBody: 'Clash Via is built on MetaCubeX/mihomo (v1.19.36, GPL-3.0) and sing-tun / gVisor (Apache-2.0), bundling GeoDB aligned with ClashMetaForAndroid (v2.11.38). Native HarmonyOS NEXT VpnExtensionAbility & ArkUI client for research and legitimate use only.',
+  disclaimerBody: 'Clash Via is built on MetaCubeX/mihomo (v1.19.36, GPL-3.0) and sing-tun / gVisor (Apache-2.0), bundling GeoDB aligned with ClashMetaForAndroid. Native HarmonyOS NEXT VpnExtensionAbility & ArkUI client for research and legitimate use only.',
   copiedToast: 'Copied to clipboard',
   justNow: 'just now',
   minutesAgo: 'm ago',
@@ -1391,6 +1421,10 @@ export function formatDuration(seconds: number): string {
   return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
 }
 
+function relativeTimeUnit(value: number, pattern: string): string {
+  return pattern.includes('%d') ? pattern.replace('%d', String(value)) : String(value) + ' ' + pattern;
+}
+
 export function formatRelativeTime(timestampMs: number, strings: AppLocaleStrings): string {
   if (timestampMs <= 0) {
     return strings.justNow;
@@ -1401,14 +1435,14 @@ export function formatRelativeTime(timestampMs: number, strings: AppLocaleString
   }
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) {
-    return `${diffMin} ${strings.minutesAgo}`;
+    return relativeTimeUnit(diffMin, strings.minutesAgo);
   }
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) {
-    return `${diffHr} ${strings.hoursAgo}`;
+    return relativeTimeUnit(diffHr, strings.hoursAgo);
   }
   const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay} ${strings.daysAgo}`;
+  return relativeTimeUnit(diffDay, strings.daysAgo);
 }
 
 export function formatExpireDate(expireSec: number, strings: AppLocaleStrings): string {

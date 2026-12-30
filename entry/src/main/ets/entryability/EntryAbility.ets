@@ -58,6 +58,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onDestroy');
+    vpnBackgroundTask.destroy();
     if (!storageService.loadVpnState().running) {
       vpnBackgroundTask.clearNotifications().catch(() => {});
     }
@@ -143,6 +144,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onForeground');
+    vpnBackgroundTask.setBackground(false);
     AppStorage.setOrCreate<boolean>('isForeground', true);
     this.syncMissionLabel();
     if (this.context.config.colorMode !== undefined) {
@@ -156,8 +158,16 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    if (level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW ||
+      level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL || level === 5 || level === 6) {
+      AppStorage.setOrCreate<number>('memoryWarning', Date.now());
+    }
+  }
+
   onBackground(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onBackground');
+    vpnBackgroundTask.setBackground(true);
     AppStorage.setOrCreate<boolean>('isForeground', false);
   }
 }

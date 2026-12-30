@@ -194,3 +194,53 @@ func TestAutoNodeDNS(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileHints(t *testing.T) {
+	for input, want := range map[string]string{
+		"proxies: [{server: example.org}]":                                                                               "",
+		"proxies: [{server: '2001:db8::1'}]":                                                                             "needsV6",
+		"proxies: [{server: example.org, name: JP-ipv6}]":                                                                "",
+		"proxies: [{server: example.org, name: JP-ipv6}]\ndns: {enable: true, ipv6: false}":                              "dnsV6",
+		"proxies: [{server: example.org}]\ndns: {enable: true, respect-rules: true}":                                     "dnsLoop",
+		"proxies: [{server: example.org}]\ndns: {enable: true, respect-rules: true, proxy-server-nameserver: [1.1.1.1]}": "",
+	} {
+		if got := profileHints([]byte(input)); got != want {
+			t.Errorf("got %q want %q", got, want)
+		}
+	}
+}
+
+func TestProfileAlertSources(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		ov   dnsOverrides
+		want string
+	}{
+		{"proxies: []", dnsOverrides{}, "noNodes"},
+		{"proxies: [{type: direct, name: Local}]", dnsOverrides{}, "noNodes"},
+		{"proxy-providers: {net: {type: http, url: 'https://example.org'}}", dnsOverrides{}, ""},
+		{"proxy-providers: {file: {type: file, path: f, override: {skip-cert-verify: true}}}", dnsOverrides{}, "skipCert"},
+		{"proxy-providers: {net: {type: inline, payload: [{server: 192.168.1.2, udp: false}]}}", dnsOverrides{}, "udpOff,boundNetwork"},
+		{"proxies: [{server: a, skip-cert-verify: true, udp: true}]\ntun: {route-address: ['192.168.0.0/16']}", dnsOverrides{}, "skipCert,customRoute"},
+		{"proxies: [{server: a}]\nproxy-groups: [{disable-udp: true}]\ninterface-name: wlan0", dnsOverrides{}, "udpOff,boundNetwork"},
+		{"proxies: [{server: a}]\ndns: {enable: true, respect-rules: true}", dnsOverrides{OneClickDNS: true}, ""},
+		{"proxies: [{server: a}]\ndns: {enable: true, respect-rules: true}", dnsOverrides{ProxyNameserver: "1.1.1.1"}, ""},
+		{"proxies: [{server: a}]\ndns: {enable: true}", dnsOverrides{DnsEnable: "false"}, "dnsOverride"},
+		{"proxies: [{server: a, ip-version: ipv6}]\ndns: {enable: true, ipv6: false}", dnsOverrides{DnsIpv6: "true"}, "needsV6"},
+		{"proxies: [{server: a, ip-version: ipv6}]\ndns: {enable: true}", dnsOverrides{DnsIpv6: "false"}, "needsV6,dnsOverride"},
+		{"proxies: [", dnsOverrides{}, ""},
+	} {
+		if got := profileHintsWithOverrides([]byte(tc.src), tc.ov); got != tc.want {
+			t.Errorf("%q got %q want %q", tc.src, got, tc.want)
+		}
+	}
+	for _, n := range []int{499, 500} {
+		src := "proxies:\n"
+		for i := 0; i < n; i++ {
+			src += "  - {server: test.example}\n"
+		}
+		if (profileHints([]byte(src)) == "largeProfile") != (n == 500) {
+			t.Fatalf("wrong threshold %d", n)
+		}
+	}
+}

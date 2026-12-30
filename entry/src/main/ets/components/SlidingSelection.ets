@@ -106,14 +106,15 @@ export struct SectionPicker {
   @Prop selected: number;
   @Prop first: string;
   @Prop second: string;
+  @Prop third: string = '';
   @Prop fontSize: number;
   @Prop palette: ThemePalette;
   @State private preview: number = -1;
   onSelect: (index: number) => void = () => {};
 
   @Builder
-  item(index: number, label: string) {
-    Text(label)
+  item(index: number) {
+    Text(index === 0 ? this.first : (index === 1 ? this.second : this.third))
       .fontSize(this.fontSize).fontWeight(500).maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .textAlign(TextAlign.Center)
@@ -126,14 +127,15 @@ export struct SectionPicker {
   build() {
     Column() {
       SlidingSelection({
-        selected: this.selected, count: 2, gap: 2, itemHeight: 34, radius: 17,
+        selected: this.selected, count: this.third.length > 0 ? 3 : 2, gap: 2, itemHeight: 34, radius: 17,
         fill: this.palette.isDark ? '#454C59' : '#FFFFFF', indicatorStroke: Color.Transparent,
         onPreview: (index: number) => { this.preview = index; },
         onSelect: (index: number) => this.onSelect(index)
       }) {
         Row({ space: 2 }) {
-          this.item(0, this.first)
-          this.item(1, this.second)
+          this.item(0)
+          this.item(1)
+          if (this.third.length > 0) { this.item(2) }
         }.width('100%')
       }
     }

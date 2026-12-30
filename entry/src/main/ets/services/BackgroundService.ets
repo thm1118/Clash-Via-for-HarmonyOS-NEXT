@@ -1,3 +1,4 @@
+import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
@@ -134,5 +135,48 @@ export function deleteBackgroundImage(context: common.UIAbilityContext, path: st
     if (fs.accessSync(path)) { fs.unlinkSync(path); }
   } catch (err) {
     hilog.warn(DOMAIN, TAG, 'delete background failed');
+  }
+}
+
+export async function readAppIcon(uri: string): Promise<string> {
+  let source: image.ImageSource | null = null;
+  let pixelMap: image.PixelMap | null = null;
+  let packer: image.ImagePacker | null = null;
+  let inputFd: number = -1;
+  try {
+    inputFd = fs.openSync(uri, fs.OpenMode.READ_ONLY).fd;
+    source = image.createImageSource(inputFd);
+    const info = await source.getImageInfo();
+    const sourceWidth = info.size.width;
+    const sourceHeight = info.size.height;
+    if (sourceWidth <= 0 || sourceHeight <= 0 || sourceWidth > 30000 || sourceHeight > 30000 ||
+        sourceWidth * sourceHeight > MAX_SOURCE_PIXELS) {
+      throw new Error('image_size');
+    }
+    const side = Math.min(sourceWidth, sourceHeight);
+    pixelMap = await source.createPixelMap({
+      desiredRegion: { x: Math.floor((sourceWidth - side) / 2), y: Math.floor((sourceHeight - side) / 2),
+        size: { width: side, height: side } },
+      desiredSize: { width: 72, height: 72 },
+      cropAndScaleStrategy: image.CropAndScaleStrategy.CROP_FIRST,
+      desiredPixelFormat: image.PixelMapFormat.RGBA_8888
+    });
+    packer = image.createImagePacker();
+    const data = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
+    if (data.byteLength === 0 || data.byteLength > 24576) { throw new Error('icon_size'); }
+    return new util.Base64Helper().encodeToStringSync(new Uint8Array(data));
+  } finally {
+    if (packer !== null) {
+      try { await packer.release(); } catch (packerErr) { /* Ignore release failures. */ }
+    }
+    if (pixelMap !== null) {
+      try { await pixelMap.release(); } catch (pixelErr) { /* Ignore release failures. */ }
+    }
+    if (source !== null) {
+      try { await source.release(); } catch (sourceErr) { /* Ignore release failures. */ }
+    }
+    if (inputFd >= 0) {
+      try { fs.closeSync(inputFd); } catch (closeErr) { /* Ignore close failures. */ }
+    }
   }
 }

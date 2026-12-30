@@ -22,6 +22,15 @@ export const stopCore: () => number;
 export const reloadConfig: (paramsJson: string) => string;
 export const validateConfig: (homeDir: string, configPath: string) => ValidateConfigResult;
 export const validateConfigAsync: (homeDir: string, configPath: string) => Promise<ValidateConfigResult>;
+export interface HeapSnapshot {
+  objectsKb: number;
+  liveKb: number;
+  freeKb: number;
+  trims: number;
+}
+export const queryHeap: () => HeapSnapshot;
+export const setLogCapture: (enabled: boolean) => number;
+export const trimMemory: () => number;
 export const queryTraffic: () => TrafficResult;
 export const queryLogs: (sinceSeq: number, maxCount: number) => string;
 export const setMode: (mode: string) => number;

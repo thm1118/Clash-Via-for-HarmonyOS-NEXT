@@ -2,8 +2,29 @@ import { curves, uiMaterial } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { ThemePalette } from '../model/Types';
 
+function surfaceOpacity(transparency: number): number {
+  return (100 - Math.max(0, Math.min(100, transparency))) / 100;
+}
+
+// The system glass contributes its own veil. Reduce only the added fill on
+// menus and the dock. Card, sidebar and dialog colors keep their own rules.
+export function menuOpacity(transparency: number): number {
+  const opacity = surfaceOpacity(transparency);
+  return opacity * opacity;
+}
+
+export function menuBlur(palette: ThemePalette, radius: number): number {
+  if (!palette.liquid) { return 0; }
+  // Keep a visible Gaussian blur even with a completely clear tint.
+  return Math.round(radius * (0.5 + 0.5 * Math.sqrt(palette.menuOpacity)));
+}
+
 export function surfaceTint(rgb: string, transparency: number): string {
-  const alpha = Math.round(255 * (100 - Math.max(0, Math.min(100, transparency))) / 100);
+  return tintedColor(rgb, surfaceOpacity(transparency));
+}
+
+export function tintedColor(rgb: string, opacity: number): string {
+  const alpha = Math.round(255 * opacity);
   return '#' + alpha.toString(16).padStart(2, '0') + rgb;
 }
 
@@ -26,6 +47,51 @@ function supportsLight(): boolean {
   } catch (_) {
     return false;
   }
+}
+
+// System alerts and help popups are separate from custom dialog panels.
+// Leave some light transmission for the system's interactive material.
+function nativeDialogTint(dark: boolean): string {
+  return dark ? '#E6191E27' : '#E0FAFBFF';
+}
+
+function floatingMaterial(palette: ThemePalette, menu: boolean = false): uiMaterial.Material | undefined {
+  if (!palette.liquid || !supportsLight()) { return undefined; }
+  if (deviceInfo.apiAvailable('26.0.0')) {
+    try {
+      return new uiMaterial.ImmersiveMaterial({
+        style: menu ? uiMaterial.ImmersiveStyle.ULTRA_THIN : uiMaterial.ImmersiveStyle.THICK,
+        // Menu content already paints the exact user-selected tint.
+        materialColor: menu ? Color.Transparent : nativeDialogTint(palette.isDark),
+        interactive: true,
+        lightEffect: { color: '#AAFFFFFF' },
+        applyShadow: true
+      });
+    } catch (_) {}
+  }
+  return undefined;
+}
+
+export function styleAlert(options: AlertDialogParam, palette: ThemePalette): void {
+  options.alignment = DialogAlignment.Center;
+  if (deviceInfo.apiAvailable('26.0.0')) {
+    const material = floatingMaterial(palette);
+    if (material) {
+      options.systemMaterial = material;
+      options.backgroundEffect = { radius: 32, color: Color.Transparent };
+    } else if (!palette.liquid) { options.systemMaterial = uiMaterial.Material.empty; }
+  }
+}
+
+export function helpPopup(options: PopupOptions, palette: ThemePalette): PopupOptions {
+  if (deviceInfo.apiAvailable('26.0.0')) {
+    const material = floatingMaterial(palette);
+    if (material) {
+      options.systemMaterial = material;
+      options.backgroundEffect = { radius: 32, color: Color.Transparent };
+    } else if (!palette.liquid) { options.systemMaterial = uiMaterial.Material.empty; }
+  }
+  return options;
 }
 
 // Only a few floating surfaces sample what is behind them. Scrolling cards use a flat tint.
@@ -99,6 +165,22 @@ export class DialogMask implements AttributeModifier<CommonAttribute> {
 
   applyNormalAttribute(view: CommonAttribute): void {
     view.backgroundColor(this.dark ? '#50000000' : '#28121C30');
+  }
+}
+
+// Keep modal controls distinct from the panel and independent of card transparency.
+export function dialogOption(dark: boolean): string {
+  return dark ? '#384351' : '#E0E7F0';
+}
+
+export class DialogField implements AttributeModifier<CommonAttribute> {
+  private dark: boolean;
+
+  constructor(dark: boolean) { this.dark = dark; }
+
+  applyNormalAttribute(view: CommonAttribute): void {
+    view.backgroundColor(this.dark ? '#171D26' : '#FFFFFF');
+    view.border({ width: 1, color: this.dark ? '#71839C' : '#8699B3' });
   }
 }
 
@@ -203,9 +285,13 @@ export struct GlassMenu {
         if (this.sharedMenu.key === this.openedKey) { this.sharedMenu = new MenuAnchor(); }
       }
     };
+    if (deviceInfo.apiAvailable(20)) {
+      options.mask = false;
+      options.outlineWidth = 0;
+    }
     if (deviceInfo.apiAvailable('26.0.0')) {
-      // An implicit system material would override the explicit tint and blur.
-      options.systemMaterial = uiMaterial.Material.empty;
+      // The outer layer supplies the light response, the inner menu blurs and tints once.
+      options.systemMaterial = floatingMaterial(this.palette, true) ?? uiMaterial.Material.empty;
     }
     return options;
   }
@@ -218,9 +304,9 @@ export struct GlassMenu {
     .constraintSize({ minWidth: this.menuWidth, maxWidth: '92%' })
     .radius(22)
     .borderRadius(22)
-    .backdropBlur(this.palette.liquid ? 40 : 0)
+    .backdropBlur(menuBlur(this.palette, 40))
     .backgroundColor(this.palette.bgMenu)
-    .border({ width: this.palette.liquid ? 0.65 : 0,
+    .border({ width: this.palette.liquid && !supportsLight() ? 0.65 : 0,
       color: this.palette.isDark ? '#38FFFFFF' : '#B3FFFFFF' })
     .clip(true)
   }
