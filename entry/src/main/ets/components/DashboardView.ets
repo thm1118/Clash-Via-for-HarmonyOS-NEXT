@@ -1,6 +1,8 @@
 import { SlidingSelection } from './SlidingSelection';
 import { GlassSurface, settle } from './Glass';
-﻿import {
+import { PowerKeyFace } from './PowerKeyFace';
+import { curves } from '@kit.ArkUI';
+import {
   AppLocaleStrings,
   formatBytes,
   formatDuration,
@@ -22,6 +24,7 @@ export struct DashboardView {
   @Prop ledger: TrafficLedger;
   @Prop isRunning: boolean = false;
   @Prop isBusy: boolean = false;
+  @Prop vpnProgress: string = '';
   @Prop currentMode: TunnelMode = 'rule';
   @Prop snapshot: TrafficSnapshot;
   @Prop activeProfile: ProfileItem | null = null;
@@ -282,6 +285,53 @@ export struct DashboardView {
     return `${this.strings.expiresAt}${formatExpireDate(this.activeProfile.expire, this.strings)}`;
   }
 
+  private powerPressed(): boolean {
+    return this.pressedKey === 'dash_power' && !this.isBusy;
+  }
+
+  private powerLatched(): boolean {
+    return this.isRunning || this.vpnProgress.length > 0;
+  }
+
+  private powerScale(): number {
+    if (this.powerPressed()) { return 0.88; }
+    if (this.powerLatched()) { return 0.95; }
+    return this.hoveredKey === 'dash_power' ? 1.015 : 1;
+  }
+
+  @Builder
+  buildPowerKey() {
+    Stack() {
+      // The socket and touch target stay fixed throughout the press and rebound.
+      Column()
+        .width(92).height(92).borderRadius(46)
+        .linearGradient({ angle: 180, colors: [['#07101F', 0], ['#102339', 0.6], ['#354E63', 1]] })
+        .border({ width: 0.7, color: '#55D8E9FF' })
+        .shadow({ radius: 8, offsetY: 4, color: '#42061730' })
+        .hitTestBehavior(HitTestMode.None)
+
+      PowerKeyFace({ light: this.vpnProgress ? 'pending' : (this.isRunning ? 'on' : 'off') })
+        .borderRadius(42)
+        .shadow({ radius: 5, offsetY: this.powerLatched() ? 1 : 4, color: '#C2050D1B' })
+        .scale({ x: this.powerScale(), y: this.powerScale() })
+        .translate({ y: this.powerPressed() ? 4 : (this.powerLatched() ? 1.5 : -2.5) })
+        .animation(this.powerPressed() || this.vpnProgress ?
+          { duration: 90, curve: Curve.EaseOut } :
+          { duration: 380, curve: curves.interpolatingSpring(0, 1, 320, 20) })
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no-hide-descendants')
+
+      Button({ type: ButtonType.Circle, stateEffect: false })
+        .width(104).height(104).backgroundColor(Color.Transparent)
+        .accessibilityText(this.vpnProgress || (this.isRunning ? this.strings.tapToStop : this.strings.tapToStart))
+        .enabled(!this.isBusy)
+        .hoverEffect(HoverEffect.None)
+        .onHover((hover: boolean) => this.handleHover('dash_power', hover))
+        .onTouch((event: TouchEvent) => this.handleTouch('dash_power', event))
+        .onClick(() => this.onToggleVpn())
+    }.width(104).height(104)
+  }
+
   @Builder
   buildHeroCard() {
     Column({ space: 18 }) {
@@ -289,14 +339,13 @@ export struct DashboardView {
         Column({ space: 7 }) {
           Row({ space: 7 }) {
             Column().width(8).height(8).borderRadius(4)
-              .backgroundColor(this.isBusy ? '#FFE1A3' : (this.isRunning ? '#82FFDC' : '#DAE6FA'))
+              .backgroundColor(this.vpnProgress ? '#FFE1A3' : (this.isRunning ? '#77FFBE' : '#FF918A'))
             Text(this.isRunning ? this.strings.uptimeLabel + ' ' + formatDuration(this.snapshot.uptimeSec) :
               this.snapshot.coreVersion)
               .fontSize(this.sz(12)).fontColor('#DEFFFFFF').maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           }.width('100%')
-          Text(this.isBusy ? (this.isRunning ? this.strings.statusStopping : this.strings.statusStarting) :
-            (this.isRunning ? this.strings.statusRunning : this.strings.statusStopped))
+          Text(this.vpnProgress || (this.isRunning ? this.strings.statusRunning : this.strings.statusStopped))
             .fontSize(this.sz(30)).fontWeight(700).fontColor('#FFFFFF')
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.activeProfile !== null ? this.activeProfile.name : this.strings.noActiveProfile)
@@ -310,28 +359,7 @@ export struct DashboardView {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        Stack() {
-          Column().width(102).height(102).borderRadius(51)
-            .backgroundColor(this.isRunning ? '#225DFFE7' : '#10FFFFFF')
-            .border({ width: 1, color: this.isRunning ? '#648DFFEE' : '#32FFFFFF' })
-            .scale({ x: this.isRunning ? 1 : 0.92, y: this.isRunning ? 1 : 0.92 })
-            .animation({ duration: 420, curve: settle() })
-            .hitTestBehavior(HitTestMode.None)
-          Button({ type: ButtonType.Circle }) {
-            if (this.isBusy) {
-              LoadingProgress().width(34).height(34).color('#174D91')
-            } else {
-              SymbolGlyph($r('sys.symbol.power')).fontSize(36).fontWeight(600)
-                .fontColor([this.isRunning ? '#006E63' : '#1B4B90'])
-            }
-          }
-          .width(78).height(78).borderRadius(39)
-          .attributeModifier(new GlassSurface(this.palette, 'control',
-            this.palette.liquid ? (this.isRunning ? '#D3DBFFF7' : '#DCFFFFFF') : '#FFFFFF'))
-          .accessibilityText(this.isRunning ? this.strings.tapToStop : this.strings.tapToStart)
-          .enabled(!this.isBusy)
-          .onClick(() => { this.onToggleVpn(); })
-        }.width(104).height(104)
+        this.buildPowerKey()
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -383,8 +411,8 @@ export struct DashboardView {
     .radialGradient({
       center: ['84%', '32%'], radius: '83%',
       colors: this.isRunning
-        ? [['#56FFF0', 0], [this.palette.heroEnd, 0.31], [this.palette.heroStart, 1]]
-        : [['#6994CF', 0], [this.palette.heroIdleStart, 0.34], [this.palette.heroIdleEnd, 1]]
+        ? [['#31CCA5', 0], [this.palette.heroEnd, 0.31], [this.palette.heroStart, 1]]
+        : [['#587AA7', 0], [this.palette.heroIdleStart, 0.34], [this.palette.heroIdleEnd, 1]]
     })
     .animation({ duration: 380, curve: Curve.EaseInOut })
   }

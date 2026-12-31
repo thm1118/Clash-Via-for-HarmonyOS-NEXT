@@ -193,6 +193,8 @@ struct Index {
     this.runtimeAlerts = signals.codes();
   }
   @State @Watch('releaseHiddenProxyData') private isBusy: boolean = false;
+  // Keep the requested direction while the running state and notifications settle.
+  @State private vpnProgress: string = '';
   @State private applyingTitle: string = '';
   @State private applyingTarget: string = '';
   @State private applyingSeconds: number = 0;
@@ -1229,6 +1231,7 @@ struct Index {
 
     if (this.isRunning) {
       this.isBusy = true;
+      this.vpnProgress = this.strings.statusStopping;
       try {
         const prevState = storageService.loadVpnState();
         storageService.saveVpnState({
@@ -1262,6 +1265,7 @@ struct Index {
         const msg = err instanceof Error ? err.message : JSON.stringify(err);
         showToast(this.getUIContext(), msg);
       } finally {
+        this.vpnProgress = '';
         this.isBusy = false;
         if (!this.isRunning && this.activeTab === 'proxies') { this.loadPreview(); }
       }
@@ -1293,6 +1297,7 @@ struct Index {
     this.vpnErrorReason = '';
     this.vpnErrorDetail = '';
     this.isBusy = true;
+    this.vpnProgress = this.strings.statusStarting;
     this.clearPreview();
     const otherVpnBeforeStart = await this.hasOtherActiveVpn();
     try {
@@ -1393,6 +1398,7 @@ struct Index {
       }
       return false;
     } finally {
+      this.vpnProgress = '';
       this.isBusy = false;
       if (!this.isRunning && this.activeTab === 'proxies') { this.loadPreview(); }
     }
@@ -2643,6 +2649,7 @@ struct Index {
           ledger: this.ledger,
           isRunning: this.isRunning,
           isBusy: this.isBusy,
+          vpnProgress: this.vpnProgress,
           currentMode: this.currentMode,
           snapshot: this.snapshot,
           activeProfile: this.getActiveProfile(),
@@ -2971,6 +2978,51 @@ struct Index {
   }
 
   @Builder
+  buildVpnShortcut() {
+    if (this.vpnProgress) {
+      // Keep the progress label readable while the shortcut is unavailable.
+      Row({ space: 8 }) {
+        Text(this.vpnProgress.replace('...', ''))
+          .fontSize(this.sz(12)).fontWeight(600).fontColor(this.palette.textSecondary)
+        LoadingProgress().width(18).height(18).color(this.palette.accent)
+      }
+      .padding({ left: 13, right: 13, top: 9, bottom: 9 })
+      .borderRadius(22)
+      .backgroundColor(this.palette.isDark ? '#253347' : '#FFFFFF')
+      .accessibilityGroup(true)
+      .accessibilityText(this.vpnProgress)
+    } else {
+      Button({ type: ButtonType.Capsule, stateEffect: false }) {
+        Row({ space: 8 }) {
+          Text(this.isRunning ? formatSpeed(this.snapshot.downNow) : this.strings.statusStopped)
+            .fontSize(this.sz(12)).fontWeight(600).fontColor(this.palette.textSecondary)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          SymbolGlyph($r('sys.symbol.power')).fontSize(18).fontWeight(600)
+            .fontColor([this.isRunning ? (this.palette.isDark ? '#6CFFB0' : '#008357') :
+              (this.palette.isDark ? '#FF8882' : '#CD3948')])
+        }
+        .justifyContent(FlexAlign.Center)
+        .padding({ left: 13, right: 13, top: 9, bottom: 9 })
+        .constraintSize({ minWidth: 88, minHeight: 36 })
+      }
+      .padding(0)
+      .constraintSize({ maxWidth: '50%' })
+      .backgroundColor(this.resolveBg('top_vpn_pill', this.palette.isDark ? '#253347' : '#FFFFFF',
+        this.palette.bgHover, this.palette.bgPressed))
+      .scale({ x: this.pressedKey === 'top_vpn_pill' ? 0.94 : 1, y: this.pressedKey === 'top_vpn_pill' ? 0.94 : 1 })
+      .translate({ y: this.pressedKey === 'top_vpn_pill' ? 2 : 0 })
+      .animation(this.pressedKey === 'top_vpn_pill' ? { duration: 80, curve: Curve.EaseOut } :
+        { duration: 300, curve: settle() })
+      .accessibilityText(this.isRunning ? this.strings.tapToStop : this.strings.tapToStart)
+      .enabled(!this.isBusy)
+      .hoverEffect(HoverEffect.None)
+      .onHover((hover: boolean) => this.handleHover('top_vpn_pill', hover))
+      .onTouch((event: TouchEvent) => this.handleTouch('top_vpn_pill', event))
+      .onClick(() => { this.handleToggleVpn(); })
+    }
+  }
+
+  @Builder
   buildMainContent() {
     Column() {
       if (!this.isWideScreen()) {
@@ -2986,47 +3038,7 @@ struct Index {
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.textPrimary)
           Blank()
-          Row({ space: 6 }) {
-            if (this.isBusy) {
-              LoadingProgress().width(12).height(12).color(this.palette.accent)
-            } else {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(3.5)
-                .backgroundColor(this.isRunning ? this.palette.success : this.palette.textMuted)
-            }
-            Text(this.isRunning ? formatSpeed(this.snapshot.downNow) : this.strings.statusStopped)
-              .fontSize(this.sz(12))
-              .fontWeight(600)
-              .fontColor(this.isRunning ? this.palette.accent : this.palette.textSecondary)
-            SymbolGlyph($r('sys.symbol.power'))
-                .fontSize(this.sz(16))
-                .fontColor([this.isRunning ? this.palette.success : this.palette.accent])
-          }
-          .padding({ left: 13, right: 13, top: 8, bottom: 8 })
-          .borderRadius(22)
-          .attributeModifier(new GlassSurface(this.palette, 'control', this.resolveBg(
-              'top_vpn_pill',
-              this.isRunning ? this.palette.bgChipActive : this.palette.bgCard,
-              this.isRunning ? this.palette.bgChipActiveHover : this.palette.bgHover,
-              this.palette.bgPressed
-            )))
-          .enabled(!this.isBusy)
-          .hoverEffect(HoverEffect.None)
-          .onHover((isHover: boolean) => {
-            if (!this.isBusy) {
-              this.handleHover('top_vpn_pill', isHover);
-            }
-          })
-          .onTouch((ev: TouchEvent) => {
-            if (!this.isBusy) {
-              this.handleTouch('top_vpn_pill', ev);
-            }
-          })
-          .onClick(() => {
-            this.handleToggleVpn();
-          })
+          this.buildVpnShortcut()
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: Math.max(8, this.statusBarHeight), bottom: 4 })
