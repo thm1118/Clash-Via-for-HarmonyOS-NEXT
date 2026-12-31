@@ -108,7 +108,7 @@
 ### 方式四：从源码通过 DevEco Studio 编译运行
 1. 克隆仓库并拉取对应版本的 `mihomo` 核心源码：
    ```bash
-   git clone https://github.com/thm1118/Clash-Via-for-HarmonyOS-NEXT.git
+   git clone https://github.com/xyxkgjx/Clash-Via-for-HarmonyOS-NEXT.git
    cd Clash-Via-for-HarmonyOS-NEXT
    git clone --depth=1 --branch v1.19.36 https://github.com/MetaCubeX/mihomo.git core/mihomo
    ```
